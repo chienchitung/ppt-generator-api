@@ -751,66 +751,90 @@ def add_app_header_slide(prs, app_name, app_logo_url):
     
     return slide
 
+def safe_get(data, *keys, default=None):
+    """依序取巢狀欄位,任一層缺失或型別不符就回傳 default,不會拋例外"""
+    current = data
+    for key in keys:
+        if isinstance(current, dict) and key in current:
+            current = current[key]
+        else:
+            return default
+    return current
+
+def format_percent(value):
+    return f"{value}%" if value is not None else "N/A"
+
+def format_rating(value):
+    return f"{value} ⭐" if value is not None else "N/A"
+
+def format_list(value):
+    return value if isinstance(value, list) and value else ["（無資料）"]
+
+def format_text(value):
+    return value if value else "（無資料）"
+
 def add_app_analysis_slide(prs, app):
-    """向簡報添加應用分析頁面"""
+    """向簡報添加應用分析頁面。缺少的欄位會以「N/A」或「（無資料）」呈現，不會中斷整體生成。"""
+    app_name = app.get('name') or '未知應用'
+
     # 首先添加應用標題頁
-    add_app_header_slide(prs, app['name'], app.get('logo', None))
-    
+    add_app_header_slide(prs, app_name, app.get('logo', None))
+
     # 然後添加標準內容頁面
     # App Overview
     add_content_slide(
         prs,
-        f"{app['name']} - 概述",
+        f"{app_name} - 概述",
         {
             "基本資訊": {
-                "iOS 評分": f"{app['ratings']['ios']} ⭐",
-                "Android 評分": f"{app['ratings']['android']} ⭐",
-                "總評論數": f"{app['reviews']['count']} 則"
+                "iOS 評分": format_rating(safe_get(app, 'ratings', 'ios')),
+                "Android 評分": format_rating(safe_get(app, 'ratings', 'android')),
+                "總評論數": f"{safe_get(app, 'reviews', 'count', default='N/A')} 則"
             },
-            "核心功能": app['features']['core'],
-            "主要優勢": app['features']['advantages'],
-            "待改進項目": app['features']['improvements']
+            "核心功能": format_list(safe_get(app, 'features', 'core')),
+            "主要優勢": format_list(safe_get(app, 'features', 'advantages')),
+            "待改進項目": format_list(safe_get(app, 'features', 'improvements'))
         },
         app.get('logo', None),
-        app['name']
+        app_name
     )
-    
+
     # App UX Analysis
     add_content_slide(
         prs,
-        f"{app['name']} - 用戶體驗分析",
+        f"{app_name} - 用戶體驗分析",
         {
             "用戶體驗評分": {
-                "會員登入": f"{app['uxScores']['memberlogin']}%",
-                "搜尋功能": f"{app['uxScores']['search']}%",
-                "商品相關": f"{app['uxScores']['product']}%",
-                "結帳付款": f"{app['uxScores']['checkout']}%",
-                "客戶服務": f"{app['uxScores']['service']}%",
-                "其他功能": f"{app['uxScores']['other']}%"
+                "會員登入": format_percent(safe_get(app, 'uxScores', 'memberlogin')),
+                "搜尋功能": format_percent(safe_get(app, 'uxScores', 'search')),
+                "商品相關": format_percent(safe_get(app, 'uxScores', 'product')),
+                "結帳付款": format_percent(safe_get(app, 'uxScores', 'checkout')),
+                "客戶服務": format_percent(safe_get(app, 'uxScores', 'service')),
+                "其他功能": format_percent(safe_get(app, 'uxScores', 'other'))
             },
-            "優勢分析": app['uxAnalysis']['strengths'],
-            "改進建議": app['uxAnalysis']['improvements'],
-            "分析摘要": app['uxAnalysis']['summary']
+            "優勢分析": format_list(safe_get(app, 'uxAnalysis', 'strengths')),
+            "改進建議": format_list(safe_get(app, 'uxAnalysis', 'improvements')),
+            "分析摘要": format_text(safe_get(app, 'uxAnalysis', 'summary'))
         },
         app.get('logo', None),
-        app['name']
+        app_name
     )
-    
+
     # App Review Analysis
     add_content_slide(
         prs,
-        f"{app['name']} - 評論分析",
+        f"{app_name} - 評論分析",
         {
             "評論統計": {
-                "正面評價": f"{app['reviews']['stats']['positive']}%",
-                "負面評價": f"{app['reviews']['stats']['negative']}%"
+                "正面評價": format_percent(safe_get(app, 'reviews', 'stats', 'positive')),
+                "負面評價": format_percent(safe_get(app, 'reviews', 'stats', 'negative'))
             },
-            "用戶好評項目": app['reviews']['analysis']['advantages'],
-            "用戶反饋問題": app['reviews']['analysis']['improvements'],
-            "評論分析摘要": app['reviews']['analysis']['summary']
+            "用戶好評項目": format_list(safe_get(app, 'reviews', 'analysis', 'advantages')),
+            "用戶反饋問題": format_list(safe_get(app, 'reviews', 'analysis', 'improvements')),
+            "評論分析摘要": format_text(safe_get(app, 'reviews', 'analysis', 'summary'))
         },
         app.get('logo', None),
-        app['name']
+        app_name
     )
 
 def generate_competitive_analysis_ppt(input_file: str, output_file: str):
@@ -852,14 +876,19 @@ def generate_competitive_analysis_ppt(input_file: str, output_file: str):
             logger.error(f"Error adding title slide: {str(e)}")
             raise RuntimeError(f"Failed to add title slide: {str(e)}")
 
-        # Add content for each app
-        try:
-            for app in data['apps']:
-                logger.info(f"Processing app: {app.get('name', 'Unknown')}")
+        # Add content for each app. Each app is processed independently so that
+        # a problem with one app's data doesn't discard the slides already
+        # generated for the others.
+        for app in data['apps']:
+            if not isinstance(app, dict):
+                logger.warning(f"Skipping invalid app entry (not an object): {app!r}")
+                continue
+            app_name = app.get('name', 'Unknown')
+            logger.info(f"Processing app: {app_name}")
+            try:
                 add_app_analysis_slide(prs, app)
-        except Exception as e:
-            logger.error(f"Error processing app data: {str(e)}")
-            raise RuntimeError(f"Failed to process app data: {str(e)}")
+            except Exception as e:
+                logger.error(f"Error processing app '{app_name}', skipping this app: {str(e)}", exc_info=True)
 
         # Add summary slide
         try:

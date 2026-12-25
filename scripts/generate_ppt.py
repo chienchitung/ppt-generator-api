@@ -5,6 +5,8 @@ from pptx.util import Inches, Pt
 from pptx.enum.text import PP_ALIGN
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE
+from pptx.chart.data import CategoryChartData
+from pptx.enum.chart import XL_CHART_TYPE, XL_LEGEND_POSITION, XL_LABEL_POSITION
 import requests
 import warnings
 from PIL import Image
@@ -28,6 +30,150 @@ COLOR_INK_SOFT = RGBColor(0x46, 0x52, 0x4E)  # 次要文字：淺墨色
 COLOR_ACCENT = RGBColor(0xFF, 0xDE, 0x59)    # 強調色：螢光筆黃
 COLOR_POSITIVE = RGBColor(0x1F, 0x5B, 0x94)  # 正面：藍
 COLOR_NEGATIVE = RGBColor(0xB0, 0x38, 0x24)  # 負面：磚紅
+
+# ---------------------------------------------------------------------------
+# 版面輔助函式：顧問報告常見的標題列 / 卡片 / KPI 方塊 / 重點洞察 / 頁尾
+# ---------------------------------------------------------------------------
+
+def add_background(shapes, prs):
+    background = shapes.add_shape(
+        MSO_SHAPE.RECTANGLE, 0, 0, prs.slide_width, prs.slide_height
+    )
+    background.fill.solid()
+    background.fill.fore_color.rgb = COLOR_BG
+    background.line.fill.background()
+    return background
+
+def add_card(shapes, left, top, width, height):
+    """白色卡片 + 灰綠邊框，呼應網站的卡片風格，無陰影"""
+    card = shapes.add_shape(MSO_SHAPE.RECTANGLE, left, top, width, height)
+    card.fill.solid()
+    card.fill.fore_color.rgb = COLOR_CARD
+    card.line.color.rgb = COLOR_BORDER
+    card.line.width = Pt(1)
+    card.shadow.inherit = False
+    return card
+
+def add_title_with_accent(shapes, text, left, top, width, height, font_size=Pt(36)):
+    """標題文字 + 底下的螢光筆黃強調底線。回傳底線底部的 y 座標，方便後續元素定位。"""
+    title_box = shapes.add_textbox(left, top, width, height)
+    title_para = title_box.text_frame.add_paragraph()
+    title_para.text = text
+    title_para.font.size = font_size
+    title_para.font.bold = True
+    title_para.font.color.rgb = COLOR_INK
+
+    rule_top = top + Inches(0.85)
+    accent_rule = shapes.add_shape(MSO_SHAPE.RECTANGLE, left, rule_top, Inches(1.5), Inches(0.06))
+    accent_rule.fill.solid()
+    accent_rule.fill.fore_color.rgb = COLOR_ACCENT
+    accent_rule.line.fill.background()
+    return rule_top + Inches(0.06)
+
+def add_top_right_icon(shapes, prs, app_icon_url, app_name):
+    """在投影片右上角放置 App 圖示。回傳是否成功加入（用於縮短標題寬度避免重疊）。"""
+    if not (app_icon_url and app_name):
+        return False
+    try:
+        local_image_path = download_and_convert_image(app_icon_url, app_name)
+        if not (local_image_path and os.path.exists(local_image_path)):
+            logger.warning("Local image file not created, skipping add_picture")
+            return False
+
+        shapes.add_picture(
+            local_image_path,
+            prs.slide_width - Inches(1.5), Inches(0.5),
+            height=Inches(1)
+        )
+        try:
+            os.remove(local_image_path)
+            original_path = os.path.join(os.path.dirname(local_image_path), f"{app_name}_original")
+            if os.path.exists(original_path):
+                os.remove(original_path)
+            temp_dir = os.path.dirname(local_image_path)
+            if os.path.exists(temp_dir):
+                os.rmdir(temp_dir)
+        except Exception as cleanup_error:
+            logger.warning(f"Error cleaning up temp files: {str(cleanup_error)}")
+        return True
+    except Exception as e:
+        logger.error(f"Error adding app icon from local file: {str(e)}")
+        return False
+
+def add_insight_banner(shapes, left, top, width, text):
+    """重點洞察：淺色底 + 左側螢光筆黃色塊，呼應顧問報告常見的『結論先行』手法。"""
+    height = Inches(0.9)
+    banner = shapes.add_shape(MSO_SHAPE.RECTANGLE, left, top, width, height)
+    banner.fill.solid()
+    banner.fill.fore_color.rgb = COLOR_CARD
+    banner.line.color.rgb = COLOR_BORDER
+    banner.line.width = Pt(1)
+    banner.shadow.inherit = False
+
+    bar = shapes.add_shape(MSO_SHAPE.RECTANGLE, left, top, Inches(0.08), height)
+    bar.fill.solid()
+    bar.fill.fore_color.rgb = COLOR_ACCENT
+    bar.line.fill.background()
+
+    tf = shapes.add_textbox(left + Inches(0.3), top, width - Inches(0.6), height).text_frame
+    tf.word_wrap = True
+    tf.vertical_anchor = 1  # MSO_ANCHOR.MIDDLE
+    p = tf.paragraphs[0]
+    p.text = f"重點洞察：{text}"
+    p.font.size = Pt(16)
+    p.font.bold = True
+    p.font.color.rgb = COLOR_INK
+    return top + height
+
+def add_kpi_tile(shapes, left, top, width, height, label, value):
+    """大數字 KPI 卡片，常見於顧問報告的關鍵指標列。"""
+    add_card(shapes, left, top, width, height)
+
+    value_box = shapes.add_textbox(left, top + Inches(0.15), width, Inches(0.7))
+    value_para = value_box.text_frame.paragraphs[0]
+    value_para.text = str(value)
+    value_para.font.size = Pt(28)
+    value_para.font.bold = True
+    value_para.font.color.rgb = COLOR_INK
+    value_para.alignment = PP_ALIGN.CENTER
+
+    label_box = shapes.add_textbox(left, top + Inches(0.8), width, Inches(0.4))
+    label_para = label_box.text_frame.paragraphs[0]
+    label_para.text = label
+    label_para.font.size = Pt(13)
+    label_para.font.color.rgb = COLOR_INK_SOFT
+    label_para.alignment = PP_ALIGN.CENTER
+
+def add_bullet_section(tf, heading, items, first=False):
+    """在既有 text_frame 中加入一個小節：粗體標題 + 條列內容。"""
+    p = tf.paragraphs[0] if first and not tf.paragraphs[0].runs else tf.add_paragraph()
+    p.text = heading
+    p.font.bold = True
+    p.font.size = Pt(18)
+    p.font.color.rgb = COLOR_INK
+    for item in items:
+        bullet = tf.add_paragraph()
+        bullet.text = f"• {item}"
+        bullet.font.size = Pt(14)
+        bullet.level = 1
+        bullet.font.color.rgb = COLOR_INK_SOFT
+        bullet.space_after = Pt(4)
+
+def add_footer(slide, prs, page_num, total_pages):
+    footer_top = prs.slide_height - Inches(0.45)
+
+    left_box = slide.shapes.add_textbox(Inches(0.6), footer_top, Inches(6), Inches(0.3))
+    left_para = left_box.text_frame.paragraphs[0]
+    left_para.text = "AppReviews AI ｜ 機密文件，僅供內部討論使用"
+    left_para.font.size = Pt(9)
+    left_para.font.color.rgb = COLOR_INK_SOFT
+
+    right_box = slide.shapes.add_textbox(prs.slide_width - Inches(2.1), footer_top, Inches(1.5), Inches(0.3))
+    right_para = right_box.text_frame.paragraphs[0]
+    right_para.text = f"{page_num} / {total_pages}"
+    right_para.font.size = Pt(9)
+    right_para.font.color.rgb = COLOR_INK_SOFT
+    right_para.alignment = PP_ALIGN.RIGHT
 
 def set_slide_size_to_16x9(prs):
     prs.slide_width = Inches(16)
@@ -122,134 +268,186 @@ def download_and_convert_image(url, app_name):
         logger.error(f"Error in download_and_convert_image: {str(e)}")
         return None
 
-def add_content_slide(prs, title, content, app_icon_url=None, app_name=None):
+def add_overview_slide(prs, app_name, app):
+    """概述頁：KPI 卡片（評分／評論數）+ 三欄式功能卡片，取代純條列文字。"""
     slide = prs.slides.add_slide(prs.slide_layouts[1])
     shapes = slide.shapes
-    
-    # Add subtle background
-    background = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE, 0, 0, prs.slide_width, prs.slide_height
-    )
-    background.fill.solid()
-    background.fill.fore_color.rgb = COLOR_BG
-    background.line.fill.background()
+    add_background(shapes, prs)
 
-    # Add title with app icon if available
-    title_left = Inches(1)  # 標題預設位置
-    title_width = Inches(13)  # 標題預設寬度
-    
-    if app_icon_url and app_name:
-        try:
-            # Use the local file conversion approach
-            local_image_path = download_and_convert_image(app_icon_url, app_name)
-            
-            if local_image_path and os.path.exists(local_image_path):
-                logger.info(f"Adding image from local path: {local_image_path}")
-                # 將圖示放在右上角 (右邊減去圖片寬度減去間隔)
-                icon = shapes.add_picture(
-                    local_image_path,
-                    prs.slide_width - Inches(1.5),  # 右邊位置
-                    Inches(0.5),  # 上方位置
-                    height=Inches(1)  # 高度
-                )
-                # 保持標題在左側，但縮短標題寬度避免與圖示重疊
-                title_width = Inches(11)
-                logger.info("Image successfully added to slide from local file at right corner")
-                
-                # Clean up temp files
-                try:
-                    os.remove(local_image_path)
-                    # Remove the original image file as well
-                    original_path = os.path.join(os.path.dirname(local_image_path), f"{app_name}_original")
-                    if os.path.exists(original_path):
-                        os.remove(original_path)
-                    # Remove the temp directory
-                    temp_dir = os.path.dirname(local_image_path)
-                    if os.path.exists(temp_dir):
-                        os.rmdir(temp_dir)
-                except Exception as cleanup_error:
-                    logger.warning(f"Error cleaning up temp files: {str(cleanup_error)}")
-            else:
-                logger.warning("Local image file not created, skipping add_picture")
-        except Exception as e:
-            logger.error(f"Error adding app icon from local file: {str(e)}")
-    
-    # Add title (不再移動標題位置，只調整寬度)
-    title_box = shapes.add_textbox(
-        title_left, Inches(0.5),
-        title_width, Inches(1)
-    )
-    title_frame = title_box.text_frame
-    title_para = title_frame.add_paragraph()
-    title_para.text = title
-    title_para.font.size = Pt(36)
-    title_para.font.bold = True
-    title_para.font.color.rgb = COLOR_INK
+    has_icon = add_top_right_icon(shapes, prs, app.get('logo', None), app_name)
+    title_width = Inches(11) if has_icon else Inches(13)
+    content_bottom = add_title_with_accent(shapes, f"{app_name} - 概述", Inches(1), Inches(0.5), title_width, Inches(1))
 
-    # Highlighter-yellow accent rule under the title
-    accent_rule = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE, title_left, Inches(1.35), Inches(1.5), Inches(0.06)
-    )
-    accent_rule.fill.solid()
-    accent_rule.fill.fore_color.rgb = COLOR_ACCENT
-    accent_rule.line.fill.background()
+    total_width = Inches(14)
+    gap = Inches(0.3)
+    col_width = (total_width - 2 * gap) / 3
 
-    content_left = Inches(1)
-    content_top = Inches(1.8)
-    content_width = Inches(14)
-    content_height = Inches(6)
+    # KPI 列：關鍵指標一眼可見
+    kpi_top = content_bottom + Inches(0.3)
+    kpi_height = Inches(1.2)
+    kpis = [
+        ("iOS 評分", format_rating(safe_get(app, 'ratings', 'ios'))),
+        ("Android 評分", format_rating(safe_get(app, 'ratings', 'android'))),
+        ("總評論數", f"{safe_get(app, 'reviews', 'count', default='N/A')} 則"),
+    ]
+    for i, (label, value) in enumerate(kpis):
+        left = Inches(1) + i * (col_width + gap)
+        add_kpi_tile(shapes, left, kpi_top, col_width, kpi_height, label, value)
 
-    # White "paper card" behind the content, matching the site's cards on a mint-gray page
-    card = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE, content_left, content_top, content_width, content_height
-    )
-    card.fill.solid()
-    card.fill.fore_color.rgb = COLOR_CARD
-    card.line.color.rgb = COLOR_BORDER
-    card.line.width = Pt(1)
-    card.shadow.inherit = False
+    # 三欄式卡片：核心功能 / 主要優勢 / 待改進項目
+    card_top = kpi_top + kpi_height + Inches(0.3)
+    card_height = Inches(4.6)
+    sections = [
+        ("核心功能", format_list(safe_get(app, 'features', 'core'))),
+        ("主要優勢", format_list(safe_get(app, 'features', 'advantages'))),
+        ("待改進項目", format_list(safe_get(app, 'features', 'improvements'))),
+    ]
+    for i, (heading, items) in enumerate(sections):
+        left = Inches(1) + i * (col_width + gap)
+        add_card(shapes, left, card_top, col_width, card_height)
+        tf = shapes.add_textbox(
+            left + Inches(0.25), card_top + Inches(0.2),
+            col_width - Inches(0.5), card_height - Inches(0.4)
+        ).text_frame
+        tf.word_wrap = True
+        add_bullet_section(tf, heading, items, first=True)
 
-    content_box = shapes.add_textbox(
-        content_left + Inches(0.4), content_top + Inches(0.3),
-        content_width - Inches(0.8), content_height - Inches(0.6)
+    return slide
+
+def add_ux_analysis_slide(prs, app_name, app):
+    """用戶體驗分析頁：左側六大面向長條圖，右側優勢／改進建議。"""
+    slide = prs.slides.add_slide(prs.slide_layouts[1])
+    shapes = slide.shapes
+    add_background(shapes, prs)
+
+    has_icon = add_top_right_icon(shapes, prs, app.get('logo', None), app_name)
+    title_width = Inches(11) if has_icon else Inches(13)
+    content_bottom = add_title_with_accent(shapes, f"{app_name} - 用戶體驗分析", Inches(1), Inches(0.5), title_width, Inches(1))
+
+    banner_top = content_bottom + Inches(0.25)
+    summary = safe_get(app, 'uxAnalysis', 'summary')
+    body_top = add_insight_banner(shapes, Inches(1), banner_top, Inches(14), summary) + Inches(0.25) if summary else banner_top
+    body_height = Inches(8.0) - body_top
+
+    # 左：六大面向體驗評分長條圖
+    chart_left = Inches(1)
+    chart_width = Inches(7.3)
+    add_card(shapes, chart_left, body_top, chart_width, body_height)
+
+    categories = ['會員登入', '搜尋功能', '商品相關', '結帳付款', '客戶服務', '其他功能']
+    keys = ['memberlogin', 'search', 'product', 'checkout', 'service', 'other']
+    values = [safe_get(app, 'uxScores', k, default=0) or 0 for k in keys]
+
+    chart_data = CategoryChartData()
+    chart_data.categories = categories
+    chart_data.add_series('使用者體驗評分 (%)', values)
+
+    chart_frame = shapes.add_chart(
+        XL_CHART_TYPE.BAR_CLUSTERED,
+        chart_left + Inches(0.3), body_top + Inches(0.3),
+        chart_width - Inches(0.6), body_height - Inches(0.6),
+        chart_data
     )
-    tf = content_box.text_frame
+    chart = chart_frame.chart
+    chart.has_legend = False
+    chart.has_title = False
+    plot = chart.plots[0]
+    plot.has_data_labels = True
+    plot.data_labels.number_format = '0"%"'
+    plot.data_labels.number_format_is_linked = False
+    plot.data_labels.font.size = Pt(12)
+    plot.data_labels.font.color.rgb = COLOR_INK
+    series = chart.series[0]
+    series.format.fill.solid()
+    series.format.fill.fore_color.rgb = COLOR_POSITIVE
+    chart.category_axis.tick_labels.font.size = Pt(12)
+    chart.category_axis.tick_labels.font.color.rgb = COLOR_INK
+    chart.value_axis.tick_labels.font.size = Pt(10)
+    chart.value_axis.tick_labels.font.color.rgb = COLOR_INK_SOFT
+    chart.value_axis.maximum_scale = 100
+    chart.value_axis.minimum_scale = 0
+
+    # 右：優勢分析 / 改進建議
+    text_left = chart_left + chart_width + Inches(0.3)
+    text_width = Inches(15) - text_left
+    add_card(shapes, text_left, body_top, text_width, body_height)
+    tf = shapes.add_textbox(
+        text_left + Inches(0.3), body_top + Inches(0.25),
+        text_width - Inches(0.6), body_height - Inches(0.5)
+    ).text_frame
     tf.word_wrap = True
+    add_bullet_section(tf, "優勢分析", format_list(safe_get(app, 'uxAnalysis', 'strengths')), first=True)
+    add_bullet_section(tf, "改進建議", format_list(safe_get(app, 'uxAnalysis', 'improvements')))
 
-    for key, value in content.items():
-        p = tf.add_paragraph()
-        p.text = f"{key}:"
-        p.font.bold = True
-        p.font.size = Pt(24)
-        p.font.color.rgb = COLOR_INK
+    return slide
 
-        if isinstance(value, list):
-            for item in value:
-                p = tf.add_paragraph()
-                p.text = f"• {item}"
-                p.font.size = Pt(18)
-                p.level = 1
-                p.font.color.rgb = COLOR_INK_SOFT
-        elif isinstance(value, dict):
-            for sub_key, sub_value in value.items():
-                p = tf.add_paragraph()
-                p.text = f"• {sub_key}: {sub_value}"
-                p.font.size = Pt(18)
-                p.level = 1
-                if '正面' in str(sub_key):
-                    p.font.color.rgb = COLOR_POSITIVE
-                    p.font.bold = True
-                elif '負面' in str(sub_key):
-                    p.font.color.rgb = COLOR_NEGATIVE
-                    p.font.bold = True
-                else:
-                    p.font.color.rgb = COLOR_INK_SOFT
-        else:
-            p = tf.add_paragraph()
-            p.text = f"• {value}"
-            p.font.size = Pt(18)
-            p.level = 1
-            p.font.color.rgb = COLOR_INK_SOFT
+def add_review_analysis_slide(prs, app_name, app):
+    """評論分析頁：左側正面／負面評價圓餅圖，右側好評項目與反饋問題。"""
+    slide = prs.slides.add_slide(prs.slide_layouts[1])
+    shapes = slide.shapes
+    add_background(shapes, prs)
+
+    has_icon = add_top_right_icon(shapes, prs, app.get('logo', None), app_name)
+    title_width = Inches(11) if has_icon else Inches(13)
+    content_bottom = add_title_with_accent(shapes, f"{app_name} - 評論分析", Inches(1), Inches(0.5), title_width, Inches(1))
+
+    banner_top = content_bottom + Inches(0.25)
+    summary = safe_get(app, 'reviews', 'analysis', 'summary')
+    body_top = add_insight_banner(shapes, Inches(1), banner_top, Inches(14), summary) + Inches(0.25) if summary else banner_top
+    body_height = Inches(8.0) - body_top
+
+    # 左：正面／負面評價圓餅圖
+    chart_left = Inches(1)
+    chart_width = Inches(6.3)
+    add_card(shapes, chart_left, body_top, chart_width, body_height)
+
+    positive = safe_get(app, 'reviews', 'stats', 'positive', default=0) or 0
+    negative = safe_get(app, 'reviews', 'stats', 'negative', default=0) or 0
+
+    chart_data = CategoryChartData()
+    chart_data.categories = ['正面評價', '負面評價']
+    chart_data.add_series('評價比例', (positive, negative))
+
+    chart_frame = shapes.add_chart(
+        XL_CHART_TYPE.PIE,
+        chart_left + Inches(0.3), body_top + Inches(0.3),
+        chart_width - Inches(0.6), body_height - Inches(0.6),
+        chart_data
+    )
+    chart = chart_frame.chart
+    chart.has_title = False
+    chart.has_legend = True
+    chart.legend.position = XL_LEGEND_POSITION.BOTTOM
+    chart.legend.include_in_layout = False
+    chart.legend.font.size = Pt(12)
+    chart.legend.font.color.rgb = COLOR_INK
+    plot = chart.plots[0]
+    plot.has_data_labels = True
+    plot.data_labels.number_format = '0"%"'
+    plot.data_labels.number_format_is_linked = False
+    plot.data_labels.font.size = Pt(14)
+    plot.data_labels.font.bold = True
+    plot.data_labels.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+    plot.data_labels.position = XL_LABEL_POSITION.INSIDE_END
+    points = chart.series[0].points
+    points[0].format.fill.solid()
+    points[0].format.fill.fore_color.rgb = COLOR_POSITIVE
+    points[1].format.fill.solid()
+    points[1].format.fill.fore_color.rgb = COLOR_NEGATIVE
+
+    # 右：用戶好評項目 / 用戶反饋問題
+    text_left = chart_left + chart_width + Inches(0.3)
+    text_width = Inches(15) - text_left
+    add_card(shapes, text_left, body_top, text_width, body_height)
+    tf = shapes.add_textbox(
+        text_left + Inches(0.3), body_top + Inches(0.25),
+        text_width - Inches(0.6), body_height - Inches(0.5)
+    ).text_frame
+    tf.word_wrap = True
+    add_bullet_section(tf, "用戶好評項目", format_list(safe_get(app, 'reviews', 'analysis', 'advantages')), first=True)
+    add_bullet_section(tf, "用戶反饋問題", format_list(safe_get(app, 'reviews', 'analysis', 'improvements')))
+
+    return slide
 
 def add_ending_slide(prs):
     slide = prs.slides.add_slide(prs.slide_layouts[0])
@@ -503,17 +701,11 @@ def safe_get(data, *keys, default=None):
             return default
     return current
 
-def format_percent(value):
-    return f"{value}%" if value is not None else "N/A"
-
 def format_rating(value):
     return f"{value} ⭐" if value is not None else "N/A"
 
 def format_list(value):
     return value if isinstance(value, list) and value else ["（無資料）"]
-
-def format_text(value):
-    return value if value else "（無資料）"
 
 def add_app_analysis_slide(prs, app):
     """向簡報添加應用分析頁面。缺少的欄位會以「N/A」或「（無資料）」呈現，不會中斷整體生成。"""
@@ -522,62 +714,10 @@ def add_app_analysis_slide(prs, app):
     # 首先添加應用標題頁
     add_app_header_slide(prs, app_name, app.get('logo', None))
 
-    # 然後添加標準內容頁面
-    # App Overview
-    add_content_slide(
-        prs,
-        f"{app_name} - 概述",
-        {
-            "基本資訊": {
-                "iOS 評分": format_rating(safe_get(app, 'ratings', 'ios')),
-                "Android 評分": format_rating(safe_get(app, 'ratings', 'android')),
-                "總評論數": f"{safe_get(app, 'reviews', 'count', default='N/A')} 則"
-            },
-            "核心功能": format_list(safe_get(app, 'features', 'core')),
-            "主要優勢": format_list(safe_get(app, 'features', 'advantages')),
-            "待改進項目": format_list(safe_get(app, 'features', 'improvements'))
-        },
-        app.get('logo', None),
-        app_name
-    )
-
-    # App UX Analysis
-    add_content_slide(
-        prs,
-        f"{app_name} - 用戶體驗分析",
-        {
-            "用戶體驗評分": {
-                "會員登入": format_percent(safe_get(app, 'uxScores', 'memberlogin')),
-                "搜尋功能": format_percent(safe_get(app, 'uxScores', 'search')),
-                "商品相關": format_percent(safe_get(app, 'uxScores', 'product')),
-                "結帳付款": format_percent(safe_get(app, 'uxScores', 'checkout')),
-                "客戶服務": format_percent(safe_get(app, 'uxScores', 'service')),
-                "其他功能": format_percent(safe_get(app, 'uxScores', 'other'))
-            },
-            "優勢分析": format_list(safe_get(app, 'uxAnalysis', 'strengths')),
-            "改進建議": format_list(safe_get(app, 'uxAnalysis', 'improvements')),
-            "分析摘要": format_text(safe_get(app, 'uxAnalysis', 'summary'))
-        },
-        app.get('logo', None),
-        app_name
-    )
-
-    # App Review Analysis
-    add_content_slide(
-        prs,
-        f"{app_name} - 評論分析",
-        {
-            "評論統計": {
-                "正面評價": format_percent(safe_get(app, 'reviews', 'stats', 'positive')),
-                "負面評價": format_percent(safe_get(app, 'reviews', 'stats', 'negative'))
-            },
-            "用戶好評項目": format_list(safe_get(app, 'reviews', 'analysis', 'advantages')),
-            "用戶反饋問題": format_list(safe_get(app, 'reviews', 'analysis', 'improvements')),
-            "評論分析摘要": format_text(safe_get(app, 'reviews', 'analysis', 'summary'))
-        },
-        app.get('logo', None),
-        app_name
-    )
+    # 然後添加標準內容頁面（KPI／圖表取代純文字條列，呼應顧問報告風格）
+    add_overview_slide(prs, app_name, app)
+    add_ux_analysis_slide(prs, app_name, app)
+    add_review_analysis_slide(prs, app_name, app)
 
 def generate_competitive_analysis_ppt(input_file: str, output_file: str):
     """Generate a competitive analysis PowerPoint presentation."""
@@ -648,6 +788,17 @@ def generate_competitive_analysis_ppt(input_file: str, output_file: str):
         except Exception as e:
             logger.error(f"Error adding ending slide: {str(e)}")
             raise RuntimeError(f"Failed to add ending slide: {str(e)}")
+
+        # Add page-number footer to every slide except the cover and closing slide
+        try:
+            total_pages = len(prs.slides)
+            for page_num, slide in enumerate(prs.slides, start=1):
+                if page_num in (1, total_pages):
+                    continue
+                add_footer(slide, prs, page_num, total_pages)
+            logger.info("Added page-number footers")
+        except Exception as e:
+            logger.error(f"Error adding footers: {str(e)}")
 
         # Save presentation
         try:

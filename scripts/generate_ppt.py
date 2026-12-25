@@ -1,817 +1,423 @@
+import io
 import json
-import argparse
-import sys
 import logging
-from pathlib import Path
+import os
+import re
+import unicodedata
+import warnings
+
+import requests
+from PIL import Image
 from pptx import Presentation
-from pptx.util import Inches, Pt
-from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE
-from pptx.oxml.xmlchemy import OxmlElement
-from pptx.enum.dml import MSO_THEME_COLOR
-import locale
-import requests
-from io import BytesIO
-from datetime import datetime
-import warnings
-from PIL import Image
-import tempfile
-import os
+from pptx.enum.text import MSO_ANCHOR
+from pptx.util import Inches, Pt
 
-# Suppress InsecureRequestWarning
-warnings.filterwarnings("ignore", category=requests.packages.urllib3.exceptions.InsecureRequestWarning)
-
-# Set locale to handle Chinese characters
-try:
-    locale.setlocale(locale.LC_ALL, 'zh_TW.UTF-8')
-except locale.Error:
-    try:
-        locale.setlocale(locale.LC_ALL, 'zh_TW')
-    except locale.Error:
-        try:
-            locale.setlocale(locale.LC_ALL, '')  # Use system default locale
-        except locale.Error:
-            logger.warning("Could not set Chinese locale. Some characters might not display correctly.")
-
-# Setup logging with UTF-8 encoding
 logging.basicConfig(level=logging.INFO, encoding='utf-8')
 logger = logging.getLogger(__name__)
 
-def convert_webp_to_png(webp_data):
-    """Convert WebP image to PNG format"""
-    try:
-        image = Image.open(webp_data)
-        logger.info(f"Image opened successfully, format: {image.format}, mode: {image.mode}, size: {image.size}")
-        
-        # Convert to RGB mode if needed
-        if image.mode in ('RGBA', 'LA') or (image.mode == 'P' and 'transparency' in image.info):
-            logger.info("Converting image with alpha channel...")
-            # Create a white background
-            background = Image.new('RGBA', image.size, (255, 255, 255))
-            # Paste the image using alpha channel as mask
-            if image.mode == 'RGBA':
-                background.paste(image, mask=image.split()[3])
-            else:
-                background.paste(image)
-            # Convert to RGB
-            image = background.convert('RGB')
-        else:
-            logger.info(f"Converting image without alpha channel from mode: {image.mode}")
-            image = image.convert('RGB')
-        
-        # Save as PNG
-        output = BytesIO()
-        image.save(output, format="PNG")
-        output.seek(0)
-        logger.info("Image successfully converted to PNG")
-        return output
-    except Exception as e:
-        logger.error(f"Error converting WebP to PNG: {str(e)}")
-        # Try a different approach as fallback
-        try:
-            logger.info("Trying alternative conversion method...")
-            image = Image.open(webp_data)
-            output = BytesIO()
-            # Try saving as JPEG if PNG fails
-            image.convert('RGB').save(output, format="JPEG")
-            output.seek(0)
-            logger.info("Image successfully converted to JPEG as fallback")
-            return output
-        except Exception as e2:
-            logger.error(f"Error in fallback conversion: {str(e2)}")
-            return None
+# Logo downloads use verify=False (some app-store CDNs serve bad certs); suppress the resulting warning.
+warnings.filterwarnings("ignore", category=requests.packages.urllib3.exceptions.InsecureRequestWarning)
 
-def download_image(url):
-    try:
-        headers = {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
-        }
-        response = requests.get(url, headers=headers, verify=False, timeout=10)
-        response.raise_for_status()
-        image_data = BytesIO(response.content)
-        
-        # Check if it's a WebP image and convert if needed
-        if url.lower().endswith('.webp') or '.webp' in url.lower():
-            logger.info(f"Converting WebP image from {url} to PNG")
-            return convert_webp_to_png(image_data)
-        
-        return image_data
-    except requests.exceptions.SSLError as e:
-        logger.error(f"SSL Error downloading image from {url}: {str(e)}")
-        try:
-            # Retry without SSL verification
-            response = requests.get(url, headers=headers, verify=False, timeout=10)
-            response.raise_for_status()
-            image_data = BytesIO(response.content)
-            
-            # Check if it's a WebP image and convert if needed
-            if url.lower().endswith('.webp') or '.webp' in url.lower():
-                logger.info(f"Converting WebP image from {url} to PNG")
-                return convert_webp_to_png(image_data)
-            
-            return image_data
-        except Exception as e:
-            logger.error(f"Error retrying download without SSL verification from {url}: {str(e)}")
-            return None
-    except requests.exceptions.RequestException as e:
-        logger.error(f"Error downloading image from {url}: {str(e)}")
-        return None
-    except Exception as e:
-        logger.error(f"Unexpected error downloading image from {url}: {str(e)}")
-        return None
+# Color palette, matched to AppReviews AI's own product (app-reviews-ai-v3.vercel.app)
+# "競品分析" section: ink-on-paper with a single highlighter-yellow accent, plus the
+# site's own positive/negative sentiment colors.
+COLOR_BG = RGBColor(0xF1, 0xF4, 0xF3)        # 頁面底色：淺薄荷灰
+COLOR_CARD = RGBColor(0xFF, 0xFF, 0xFF)      # 卡片/內容底色：白
+COLOR_BORDER = RGBColor(0xD9, 0xDF, 0xDD)    # 邊框：灰綠
+COLOR_INK = RGBColor(0x14, 0x1C, 0x1A)       # 主要文字/標題：墨黑綠
+COLOR_INK_SOFT = RGBColor(0x4A, 0x56, 0x52)  # 次要文字：淺墨色
+COLOR_ACCENT = RGBColor(0xFF, 0xDE, 0x59)    # 強調色：螢光筆黃
+COLOR_POSITIVE = RGBColor(0x1F, 0x5B, 0x94)  # 正面：藍
+COLOR_NEGATIVE = RGBColor(0xB0, 0x38, 0x24)  # 負面：磚紅
+COLOR_TRACK = RGBColor(0xEB, 0xEF, 0xED)     # 長條圖底軌：淺灰綠
+
+FONT_NAME = "Microsoft JhengHei"
+NO_DATA = "無資料"
+
+# 版面（單位：英吋，投影片為 16 x 9）
+MARGIN = 1.0
+CONTENT_WIDTH = 14.0
+CONTENT_TOP = 2.0
+CONTENT_HEIGHT = 6.2
+GAP = 0.4
+PADDING = 0.4
+
+LINE_HEIGHT = 1.35  # 行高相對字級的倍數，用來估算文字高度
+
 
 def set_slide_size_to_16x9(prs):
     prs.slide_width = Inches(16)
     prs.slide_height = Inches(9)
 
-def add_title_slide(prs, title, subtitle):
-    slide = prs.slides.add_slide(prs.slide_layouts[0])
-    shapes = slide.shapes
-    
-    # Add background shape
-    background = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE, 0, 0, prs.slide_width, prs.slide_height
-    )
-    background.fill.solid()
-    background.fill.fore_color.rgb = RGBColor(240, 248, 255)  # Light blue background
-    background.line.fill.background()
 
-    # Add decorative elements
-    left_bar = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE, 0, 0, Inches(1), prs.slide_height
-    )
-    left_bar.fill.solid()
-    left_bar.fill.fore_color.rgb = RGBColor(30, 144, 255)
-    left_bar.line.fill.background()
+# ---- 資料整理：缺少的欄位以 None 或空清單表示，不會中斷生成 ----
 
-    # Add title
-    title_box = shapes.add_textbox(
-        Inches(2), Inches(3), Inches(12), Inches(1.5)
-    )
-    title_frame = title_box.text_frame
-    title_para = title_frame.add_paragraph()
-    title_para.text = title
-    title_para.font.size = Pt(54)
-    title_para.font.bold = True
-    title_para.font.color.rgb = RGBColor(30, 144, 255)
-    title_para.alignment = PP_ALIGN.LEFT
+def safe_get(data, *keys, default=None):
+    """依序取巢狀欄位，任一層缺失或型別不符就回傳 default，不會拋例外"""
+    current = data
+    for key in keys:
+        if isinstance(current, dict) and key in current:
+            current = current[key]
+        else:
+            return default
+    return current
 
-    # Add subtitle (date)
-    subtitle_box = shapes.add_textbox(
-        Inches(2), Inches(4.5), Inches(12), Inches(1)
-    )
-    subtitle_frame = subtitle_box.text_frame
-    subtitle_para = subtitle_frame.add_paragraph()
-    subtitle_para.text = subtitle
-    subtitle_para.font.size = Pt(32)
-    subtitle_para.font.color.rgb = RGBColor(100, 100, 100)
-    subtitle_para.alignment = PP_ALIGN.LEFT
 
-def add_section_slide(prs, title):
-    slide = prs.slides.add_slide(prs.slide_layouts[2])
-    shapes = slide.shapes
-    
-    # Add gradient background
-    background = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE, 0, 0, prs.slide_width, prs.slide_height
-    )
-    background.fill.solid()
-    background.fill.fore_color.rgb = RGBColor(245, 245, 245)
-    background.line.fill.background()
+def to_number(value):
+    """數值可能是 55、"55"、"55%" 或 "N/A"；無法辨識時回傳 None"""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    match = re.search(r"-?\d+(?:\.\d+)?", str(value).replace(",", ""))
+    return float(match.group()) if match else None
 
-    # Add title
-    title_box = shapes.add_textbox(
-        Inches(2), Inches(3), Inches(12), Inches(1.5)
-    )
-    title_frame = title_box.text_frame
-    title_para = title_frame.add_paragraph()
-    title_para.text = title
-    title_para.font.size = Pt(48)
-    title_para.font.bold = True
-    title_para.font.color.rgb = RGBColor(30, 144, 255)
-    title_para.alignment = PP_ALIGN.LEFT
-    
-    # Add decorative line
-    line = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE,
-        Inches(2),
-        Inches(4.5),
-        Inches(12),
-        Inches(0.05)
-    )
-    line.fill.solid()
-    line.fill.fore_color.rgb = RGBColor(30, 144, 255)
-    line.line.fill.background()
 
-def download_and_convert_image(url, app_name):
-    """Download image and convert to PNG if needed, saving it to a temp file to ensure reliability"""
+def to_list(value):
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        return []
+    return [str(item).strip() for item in value if item is not None and str(item).strip()]
+
+
+def format_number(value):
+    return f"{value:,.0f}" if value == int(value) else f"{value:,.1f}"
+
+
+# ---- 文字 ----
+
+def text_units(text):
+    """估算文字寬度，以一個全形字為 1"""
+    return sum(1.0 if unicodedata.east_asian_width(char) in "WFA" else 0.6 for char in text)
+
+
+def count_lines(text, size, width):
+    units_per_line = max(1.0, width * 72 / size)
+    return max(1, -int(-text_units(text) // units_per_line))
+
+
+def shorten(text, max_units):
+    if text_units(text) <= max_units:
+        return text
+    while text and text_units(text) > max_units - 1:
+        text = text[:-1]
+    return text.rstrip() + "…"
+
+
+def blocks_height(blocks, size, width):
+    """估算一組段落的高度（英吋）。blocks 為 (樣式, 文字) 清單，樣式為 heading / bullet / text"""
+    points = 0.0
+    for index, (style, text) in enumerate(blocks):
+        font_size = size + 4 if style == "heading" else size
+        usable = width - (size * 1.2 / 72 if style == "bullet" else 0)
+        points += count_lines(text, font_size, usable) * font_size * LINE_HEIGHT + size * 0.35
+        if style == "heading" and index > 0:
+            points += size * 0.8
+    return points / 72
+
+
+def fit_blocks(blocks, width, height, max_size, min_size=12):
+    """選出放得下的最大字級；最小字級仍放不下時，截短最長的段落"""
+    for size in range(max_size, min_size - 1, -1):
+        if blocks_height(blocks, size, width) <= height:
+            return blocks, size
+    blocks = list(blocks)
+    while blocks_height(blocks, min_size, width) > height:
+        index = max(range(len(blocks)), key=lambda i: len(blocks[i][1]))
+        style, text = blocks[index]
+        if len(text) <= 12:
+            blocks.pop()  # 段落都已經很短，代表項目過多
+            continue
+        blocks[index] = (style, text.rstrip("…")[:int(len(text) * 0.85)] + "…")
+    return blocks, min_size
+
+
+def style_run(run, size, color, bold=False):
+    run.font.size = Pt(size)
+    run.font.bold = bold
+    run.font.color.rgb = color
+    run.font.name = FONT_NAME
+    # font.name 只設定西文字型，中文字型須另外指定
+    properties = run._r.get_or_add_rPr()
+    east_asian = properties.makeelement(
+        "{http://schemas.openxmlformats.org/drawingml/2006/main}ea", {"typeface": FONT_NAME}
+    )
+    properties.find("{http://schemas.openxmlformats.org/drawingml/2006/main}latin").addnext(east_asian)
+
+
+def make_text_frame(slide, left, top, width, height, anchor=MSO_ANCHOR.TOP):
+    frame = slide.shapes.add_textbox(Inches(left), Inches(top), Inches(width), Inches(height)).text_frame
+    frame.word_wrap = True
+    frame.vertical_anchor = anchor
+    frame.margin_left = frame.margin_right = frame.margin_top = frame.margin_bottom = 0
+    return frame
+
+
+def add_line(slide, text, left, top, width, height, size, color=COLOR_INK, bold=False,
+             anchor=MSO_ANCHOR.TOP, min_size=14):
+    """單行文字；過長時縮小字級，再放不下就截短"""
+    text = str(text)
+    while size > min_size and count_lines(text, size, width) > 1:
+        size -= 1
+    while count_lines(text, size, width) > 1:
+        text = text.rstrip("…")[:-2] + "…"
+    frame = make_text_frame(slide, left, top, width, height, anchor)
+    run = frame.paragraphs[0].add_run()
+    run.text = text
+    style_run(run, size, color, bold)
+
+
+def add_blocks(slide, blocks, left, top, width, height, max_size=20):
+    blocks, size = fit_blocks(blocks, width, height, max_size)
+    frame = make_text_frame(slide, left, top, width, height)
+    for index, (style, text) in enumerate(blocks):
+        paragraph = frame.paragraphs[0] if index == 0 else frame.add_paragraph()
+        paragraph.space_after = Pt(size * 0.35)
+        if style == "heading" and index > 0:
+            paragraph.space_before = Pt(size * 0.8)
+        if style == "bullet":
+            indent = int(Pt(size * 1.2))
+            properties = paragraph._p.get_or_add_pPr()
+            properties.set("marL", str(indent))
+            properties.set("indent", str(-indent))
+            properties.append(properties.makeelement(
+                "{http://schemas.openxmlformats.org/drawingml/2006/main}buChar", {"char": "•"}
+            ))
+        run = paragraph.add_run()
+        run.text = text
+        if style == "heading":
+            style_run(run, size + 4, COLOR_INK, bold=True)
+        else:
+            style_run(run, size, COLOR_INK_SOFT)
+
+
+def section(title, items):
+    """小標題加上清單；沒有內容時標示無資料"""
+    bullets = [("bullet", item) for item in to_list(items)]
+    return [("heading", title)] + (bullets or [("text", NO_DATA)])
+
+
+# ---- 圖形 ----
+
+def add_rect(slide, left, top, width, height, fill, border=None):
+    shape = slide.shapes.add_shape(
+        MSO_SHAPE.RECTANGLE, Inches(left), Inches(top), Inches(width), Inches(height)
+    )
+    # 移除預設樣式，否則會帶入佈景主題的陰影
+    style = shape._element.find("{http://schemas.openxmlformats.org/presentationml/2006/main}style")
+    if style is not None:
+        shape._element.remove(style)
+    shape.fill.solid()
+    shape.fill.fore_color.rgb = fill
+    if border is None:
+        shape.line.fill.background()
+    else:
+        shape.line.color.rgb = border
+        shape.line.width = Pt(1)
+    return shape
+
+
+def add_card(slide, left, top, width, height):
+    add_rect(slide, left, top, width, height, COLOR_CARD, COLOR_BORDER)
+
+
+def add_accent(slide, left, top, width=1.5):
+    """標題下方的螢光筆黃線，與標題左緣對齊"""
+    add_rect(slide, left, top, width, 0.08, COLOR_ACCENT)
+
+
+def add_blank_slide(prs):
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    slide.background.fill.solid()
+    slide.background.fill.fore_color.rgb = COLOR_BG
+    return slide
+
+
+def download_logo(url, app_name):
+    """下載 App 圖示並轉成 PNG；失敗時回傳 None，簡報仍會照常產生"""
+    if not url:
+        return None
     try:
-        logger.info(f"Downloading and processing image for {app_name} from: {url}")
-        
-        # Create temporary directory
-        temp_dir = tempfile.mkdtemp()
-        temp_input_path = os.path.join(temp_dir, f"{app_name}_original")
-        temp_output_path = os.path.join(temp_dir, f"{app_name}_converted.png")
-        
-        # Download image
         headers = {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
         }
         response = requests.get(url, headers=headers, verify=False, timeout=10)
         response.raise_for_status()
-        
-        # Save original image
-        with open(temp_input_path, 'wb') as f:
-            f.write(response.content)
-        
-        # Open and convert
-        with Image.open(temp_input_path) as img:
-            logger.info(f"Image format: {img.format}, mode: {img.mode}, size: {img.size}")
-            
-            # Convert to RGB
-            if img.mode in ('RGBA', 'LA') or (img.mode == 'P' and 'transparency' in img.info):
-                background = Image.new('RGBA', img.size, (255, 255, 255))
-                if img.mode == 'RGBA':
-                    background.paste(img, mask=img.split()[3])
-                else:
-                    background.paste(img)
-                img = background.convert('RGB')
-            else:
-                img = img.convert('RGB')
-                
-            # Save as PNG
-            img.save(temp_output_path, 'PNG')
-            logger.info(f"Image saved to: {temp_output_path}")
-            
-            # Return file path for adding to slide
-            return temp_output_path
+        with Image.open(io.BytesIO(response.content)) as image:
+            image = image.convert('RGBA')
+            flattened = Image.new('RGB', image.size, (255, 255, 255))
+            flattened.paste(image, mask=image.split()[3])
+        output = io.BytesIO()
+        flattened.save(output, 'PNG')
+        return output.getvalue()
     except Exception as e:
-        logger.error(f"Error in download_and_convert_image: {str(e)}")
+        logger.error(f"Error downloading logo for {app_name}: {str(e)}")
         return None
 
-def add_content_slide(prs, title, content, app_icon_url=None, app_name=None):
-    slide = prs.slides.add_slide(prs.slide_layouts[1])
-    shapes = slide.shapes
-    
-    # Add subtle background
-    background = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE, 0, 0, prs.slide_width, prs.slide_height
-    )
-    background.fill.solid()
-    background.fill.fore_color.rgb = RGBColor(255, 255, 255)
-    background.line.fill.background()
-    
-    # Add title with app icon if available
-    title_left = Inches(1)  # 標題預設位置
-    title_width = Inches(13)  # 標題預設寬度
-    
-    if app_icon_url and app_name:
-        try:
-            # Use the local file conversion approach
-            local_image_path = download_and_convert_image(app_icon_url, app_name)
-            
-            if local_image_path and os.path.exists(local_image_path):
-                logger.info(f"Adding image from local path: {local_image_path}")
-                # 將圖示放在右上角 (右邊減去圖片寬度減去間隔)
-                icon = shapes.add_picture(
-                    local_image_path,
-                    prs.slide_width - Inches(1.5),  # 右邊位置
-                    Inches(0.5),  # 上方位置
-                    height=Inches(1)  # 高度
-                )
-                # 保持標題在左側，但縮短標題寬度避免與圖示重疊
-                title_width = Inches(11)
-                logger.info("Image successfully added to slide from local file at right corner")
-                
-                # Clean up temp files
-                try:
-                    os.remove(local_image_path)
-                    # Remove the original image file as well
-                    original_path = os.path.join(os.path.dirname(local_image_path), f"{app_name}_original")
-                    if os.path.exists(original_path):
-                        os.remove(original_path)
-                    # Remove the temp directory
-                    temp_dir = os.path.dirname(local_image_path)
-                    if os.path.exists(temp_dir):
-                        os.rmdir(temp_dir)
-                except Exception as cleanup_error:
-                    logger.warning(f"Error cleaning up temp files: {str(cleanup_error)}")
-            else:
-                logger.warning("Local image file not created, skipping add_picture")
-        except Exception as e:
-            logger.error(f"Error adding app icon from local file: {str(e)}")
-    
-    # Add title (不再移動標題位置，只調整寬度)
-    title_box = shapes.add_textbox(
-        title_left, Inches(0.5),
-        title_width, Inches(1)
-    )
-    title_frame = title_box.text_frame
-    title_para = title_frame.add_paragraph()
-    title_para.text = title
-    title_para.font.size = Pt(36)
-    title_para.font.bold = True
-    title_para.font.color.rgb = RGBColor(30, 144, 255)
-    
-    content_left = Inches(1)
-    content_top = Inches(1.8)
-    content_width = Inches(14)
-    content_height = Inches(6)
-    
-    content_box = shapes.add_textbox(content_left, content_top, content_width, content_height)
-    tf = content_box.text_frame
-    tf.word_wrap = True
-    
-    for key, value in content.items():
-        p = tf.add_paragraph()
-        p.text = f"{key}:"
-        p.font.bold = True
-        p.font.size = Pt(24)
-        p.font.color.rgb = RGBColor(60, 60, 60)
-        
-        if isinstance(value, list):
-            for item in value:
-                p = tf.add_paragraph()
-                p.text = f"• {item}"
-                p.font.size = Pt(18)
-                p.level = 1
-                p.font.color.rgb = RGBColor(80, 80, 80)
-        elif isinstance(value, dict):
-            for sub_key, sub_value in value.items():
-                p = tf.add_paragraph()
-                p.text = f"• {sub_key}: {sub_value}"
-                p.font.size = Pt(18)
-                p.level = 1
-                p.font.color.rgb = RGBColor(80, 80, 80)
-        else:
-            p = tf.add_paragraph()
-            p.text = f"• {value}"
-            p.font.size = Pt(18)
-            p.level = 1
-            p.font.color.rgb = RGBColor(80, 80, 80)
 
-def add_comparison_slide(prs, title, apps_data):
-    slide = prs.slides.add_slide(prs.slide_layouts[1])
-    shapes = slide.shapes
-    
-    # Add background
-    background = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE, 0, 0, prs.slide_width, prs.slide_height
-    )
-    background.fill.solid()
-    background.fill.fore_color.rgb = RGBColor(255, 255, 255)
-    background.line.fill.background()
-    
-    title_shape = shapes.title
-    title_shape.text = title
-    title_shape.text_frame.paragraphs[0].font.size = Pt(36)
-    title_shape.text_frame.paragraphs[0].font.color.rgb = RGBColor(30, 144, 255)
-    
-    # Calculate layout for comparison boxes
-    box_width = Inches(4.5)
-    box_height = Inches(6)
-    gap = Inches(0.5)
-    start_left = (prs.slide_width - (box_width * len(apps_data) + gap * (len(apps_data) - 1))) / 2
-    top = Inches(2)
-    
-    for i, app in enumerate(apps_data):
-        left = start_left + (box_width + gap) * i
-        box = shapes.add_shape(
-            MSO_SHAPE.ROUNDED_RECTANGLE,
-            left, top, box_width, box_height
-        )
-        box.fill.solid()
-        box.fill.fore_color.rgb = RGBColor(245, 245, 245)
-        box.line.color.rgb = RGBColor(200, 200, 200)
-        
-        tf = box.text_frame
-        tf.word_wrap = True
-        
-        p = tf.add_paragraph()
-        p.text = app["name"]
-        p.font.bold = True
-        p.font.size = Pt(20)
-        p.alignment = PP_ALIGN.CENTER
-        
-        # Add content specific to comparison type
-        add_comparison_content(tf, app)
+def add_logo(slide, logo, left, top, size):
+    slide.shapes.add_picture(io.BytesIO(logo), Inches(left), Inches(top), Inches(size), Inches(size))
 
-def add_comparison_content(text_frame, app_data):
-    # Add specific comparison content based on the data
-    pass  # Implementation will be added based on specific comparison needs
 
-def add_chapter_slide(prs, chapter_data):
-    slide = prs.slides.add_slide(prs.slide_layouts[1])
-    shapes = slide.shapes
-    
-    # Add background
-    background = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE, 0, 0, prs.slide_width, prs.slide_height
-    )
-    background.fill.solid()
-    background.fill.fore_color.rgb = RGBColor(255, 255, 255)
-    background.line.fill.background()
-    
-    # Add title
-    title_box = shapes.add_textbox(
-        Inches(1), Inches(0.5),
-        Inches(14), Inches(1)
-    )
-    title_frame = title_box.text_frame
-    title_para = title_frame.add_paragraph()
-    title_para.text = chapter_data["title"]
-    title_para.font.size = Pt(36)
-    title_para.font.bold = True
-    title_para.font.color.rgb = RGBColor(30, 144, 255)
-    
-    # Add content sections
-    sections = [
-        ("關鍵發現", chapter_data["keyFindings"]),
-        ("關鍵數據", chapter_data["dataSupport"]),
-        ("建議", chapter_data["recommendations"])
+# ---- 投影片 ----
+
+def add_cover_slide(prs, title, subtitle):
+    slide = add_blank_slide(prs)
+    add_line(slide, title, MARGIN, 3.0, CONTENT_WIDTH, 1.1, 54, bold=True, anchor=MSO_ANCHOR.BOTTOM)
+    add_accent(slide, MARGIN, 4.35, 3.0)
+    add_line(slide, subtitle, MARGIN, 4.75, CONTENT_WIDTH, 0.7, 28, COLOR_INK_SOFT)
+
+
+def add_app_header_slide(prs, app_name, logo):
+    slide = add_blank_slide(prs)
+    if logo:
+        add_rect(slide, MARGIN, 2.3, 1.8, 1.8, COLOR_CARD, COLOR_BORDER)
+        add_logo(slide, logo, MARGIN + 0.2, 2.5, 1.4)
+    add_line(slide, app_name, MARGIN, 4.4, CONTENT_WIDTH, 0.9, 44, bold=True, anchor=MSO_ANCHOR.BOTTOM)
+    add_accent(slide, MARGIN, 5.5, 3.0)
+    add_line(slide, "應用程式分析", MARGIN, 5.85, CONTENT_WIDTH, 0.6, 24, COLOR_INK_SOFT)
+
+
+def add_content_header(prs, title, logo=None):
+    slide = add_blank_slide(prs)
+    width = CONTENT_WIDTH - (1.4 if logo else 0)
+    add_line(slide, title, MARGIN, 0.6, width, 0.75, 34, bold=True, anchor=MSO_ANCHOR.BOTTOM, min_size=20)
+    add_accent(slide, MARGIN, 1.5)
+    if logo:
+        add_logo(slide, logo, MARGIN + CONTENT_WIDTH - 1.0, 0.6, 1.0)
+    return slide
+
+
+def add_text_card(slide, blocks, left, top, width, height, max_size=20):
+    add_card(slide, left, top, width, height)
+    add_blocks(slide, blocks, left + PADDING, top + PADDING, width - PADDING * 2, height - PADDING * 2, max_size)
+
+
+def column_positions(count):
+    width = (CONTENT_WIDTH - GAP * (count - 1)) / count
+    return width, [MARGIN + index * (width + GAP) for index in range(count)]
+
+
+def add_overview_slide(prs, app, app_name, logo):
+    slide = add_content_header(prs, f"{app_name} - 概述", logo)
+    width, lefts = column_positions(3)
+
+    # 評分為 0 代表商店沒有提供評分
+    ratings = [to_number(safe_get(app, 'ratings', store)) for store in ('ios', 'android')]
+    count = to_number(safe_get(app, 'reviews', 'count'))
+    stats = [
+        ("App Store 評分", f"{ratings[0]:.1f}" if ratings[0] else NO_DATA),
+        ("Google Play 評分", f"{ratings[1]:.1f}" if ratings[1] else NO_DATA),
+        ("分析評論數", f"{format_number(count)} 則" if count is not None else NO_DATA),
     ]
-    
-    current_top = Inches(2)
-    for section_title, section_content in sections:
-        # Add section title
-        section_title_box = shapes.add_textbox(
-            Inches(1), current_top,
-            Inches(14), Inches(0.5)
-        )
-        section_title_frame = section_title_box.text_frame
-        section_title_para = section_title_frame.add_paragraph()
-        section_title_para.text = section_title
-        section_title_para.font.size = Pt(24)
-        section_title_para.font.bold = True
-        section_title_para.font.color.rgb = RGBColor(60, 60, 60)
-        
-        # Add section content
-        content_box = shapes.add_textbox(
-            Inches(1), current_top + Inches(0.7),
-            Inches(14), Inches(1.8)
-        )
-        content_frame = content_box.text_frame
-        content_frame.word_wrap = True
-        
-        for item in section_content:
-            p = content_frame.add_paragraph()
-            p.text = f"• {item}"
-            p.font.size = Pt(18)
-            p.font.color.rgb = RGBColor(80, 80, 80)
-        
-        current_top += Inches(2.5)
+    stat_height = 1.7
+    for left, (label, value) in zip(lefts, stats):
+        add_card(slide, left, CONTENT_TOP, width, stat_height)
+        inner = width - PADDING * 2
+        add_line(slide, label, left + PADDING, CONTENT_TOP + 0.25, inner, 0.35, 16, COLOR_INK_SOFT)
+        add_line(slide, value, left + PADDING, CONTENT_TOP + 0.65, inner, 0.8, 38, bold=True)
 
-def add_ending_slide(prs):
-    slide = prs.slides.add_slide(prs.slide_layouts[0])
-    shapes = slide.shapes
-    
-    # Add background shape
-    background = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE, 0, 0, prs.slide_width, prs.slide_height
-    )
-    background.fill.solid()
-    background.fill.fore_color.rgb = RGBColor(240, 248, 255)  # Light blue background
-    background.line.fill.background()
+    top = CONTENT_TOP + stat_height + GAP
+    for left, (title, key) in zip(lefts, [("核心功能", 'core'), ("主要優勢", 'advantages'), ("待改進項目", 'improvements')]):
+        add_text_card(slide, section(title, safe_get(app, 'features', key)),
+                      left, top, width, CONTENT_HEIGHT - stat_height - GAP)
 
-    # Add decorative elements
-    left_bar = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE, 0, 0, Inches(1), prs.slide_height
-    )
-    left_bar.fill.solid()
-    left_bar.fill.fore_color.rgb = RGBColor(30, 144, 255)
-    left_bar.line.fill.background()
 
-    # Add title
-    title_box = shapes.add_textbox(
-        Inches(2), Inches(3), Inches(12), Inches(1.5)
-    )
-    title_frame = title_box.text_frame
-    title_para = title_frame.add_paragraph()
-    title_para.text = "謝謝聆聽"
-    title_para.font.size = Pt(54)
-    title_para.font.bold = True
-    title_para.font.color.rgb = RGBColor(30, 144, 255)
-    title_para.alignment = PP_ALIGN.LEFT
+UX_LABELS = [
+    ('memberlogin', "會員登入"), ('search', "搜尋功能"), ('product', "商品相關"),
+    ('checkout', "結帳付款"), ('service', "客戶服務"), ('other', "其他"),
+]
 
-    # Add subtitle
-    subtitle_box = shapes.add_textbox(
-        Inches(2), Inches(4.5), Inches(12), Inches(1)
-    )
-    subtitle_frame = subtitle_box.text_frame
-    subtitle_para = subtitle_frame.add_paragraph()
-    subtitle_para.text = "如有任何問題，歡迎提出討論"
-    subtitle_para.font.size = Pt(32)
-    subtitle_para.font.color.rgb = RGBColor(100, 100, 100)
-    subtitle_para.alignment = PP_ALIGN.LEFT
 
-def add_summary_slide(prs, summary_data):
-    """Add a summary slide with the exact layout shown in image 2."""
-    slide = prs.slides.add_slide(prs.slide_layouts[1])
-    shapes = slide.shapes
-    
-    # 添加白色背景
-    background = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE, 0, 0, prs.slide_width, prs.slide_height
-    )
-    background.fill.solid()
-    background.fill.fore_color.rgb = RGBColor(255, 255, 255)  # 純白色背景
-    background.line.fill.background()
-    
-    # 添加標題
-    title_box = shapes.add_textbox(
-        Inches(1), Inches(0.5),
-        Inches(14), Inches(1)
-    )
-    title_frame = title_box.text_frame
-    title_para = title_frame.add_paragraph()
-    title_para.text = "競品分析總結"
-    title_para.font.size = Pt(40)
-    title_para.font.bold = True
-    title_para.font.color.rgb = RGBColor(30, 144, 255)
-    title_para.alignment = PP_ALIGN.CENTER
-    
-    # 三個方框的佈局
-    column_width = Inches(4.5)
-    column_height = Inches(5.5)
-    gap = Inches(0.7)
-    
-    # 計算三個方框的起始位置，確保居中
-    total_width = column_width * 3 + gap * 2
-    start_left = (prs.slide_width - total_width) / 2
-    top = Inches(2.2)  # 位於標題下方
-    
-    # ===== 左方框：關鍵數據 =====
-    # 1. 創建方框
-    data_box = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE,  # 使用矩形，不是圓角矩形
-        start_left, top, column_width, column_height
-    )
-    data_box.fill.solid()
-    data_box.fill.fore_color.rgb = RGBColor(240, 248, 255)  # 淺藍色背景
-    data_box.line.color.rgb = RGBColor(173, 216, 230)  # 藍色邊框，較淺
-    
-    # 2. 添加標題
-    data_title = shapes.add_textbox(
-        start_left, top + Inches(0.4),
-        column_width, Inches(0.6)
-    )
-    data_title_para = data_title.text_frame.add_paragraph()
-    data_title_para.text = "關鍵數據"
-    data_title_para.font.size = Pt(24)
-    data_title_para.font.bold = True
-    data_title_para.font.color.rgb = RGBColor(30, 144, 255)
-    data_title_para.alignment = PP_ALIGN.CENTER
-    
-    # 4. 添加內容
-    data_content = shapes.add_textbox(
-        start_left + Inches(0.3), top + Inches(1.3),
-        column_width - Inches(0.6), column_height - Inches(1.5)
-    )
-    data_content.text_frame.word_wrap = True
-    
-    for item in summary_data['dataSupport']:
-        p = data_content.text_frame.add_paragraph()
-        p.text = f"• {item}"
-        p.font.size = Pt(16)
-        p.font.color.rgb = RGBColor(60, 60, 60)
-        p.space_after = Pt(10)  # 段落間距
-    
-    # ===== 中間方框：關鍵發現 =====
-    # 1. 創建方框
-    middle_left = start_left + column_width + gap
-    findings_box = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE,  # 使用矩形
-        middle_left, top, column_width, column_height
-    )
-    findings_box.fill.solid()
-    findings_box.fill.fore_color.rgb = RGBColor(240, 255, 240)  # 淺綠色背景
-    findings_box.line.color.rgb = RGBColor(144, 238, 144)  # 淺綠色邊框
-    
-    # 2. 添加標題
-    findings_title = shapes.add_textbox(
-        middle_left, top + Inches(0.4),
-        column_width, Inches(0.6)
-    )
-    findings_title_para = findings_title.text_frame.add_paragraph()
-    findings_title_para.text = "關鍵發現"
-    findings_title_para.font.size = Pt(24)
-    findings_title_para.font.bold = True
-    findings_title_para.font.color.rgb = RGBColor(46, 204, 113)
-    findings_title_para.alignment = PP_ALIGN.CENTER
-    
-    # 4. 添加內容
-    findings_content = shapes.add_textbox(
-        middle_left + Inches(0.3), top + Inches(1.3),
-        column_width - Inches(0.6), column_height - Inches(1.5)
-    )
-    findings_content.text_frame.word_wrap = True
-    
-    for item in summary_data['keyFindings']:
-        p = findings_content.text_frame.add_paragraph()
-        p.text = f"• {item}"
-        p.font.size = Pt(16)
-        p.font.color.rgb = RGBColor(60, 60, 60)
-        p.space_after = Pt(10)  # 段落間距
-    
-    # ===== 右方框：具體建議 =====
-    # 1. 創建方框
-    right_left = middle_left + column_width + gap
-    recom_box = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE,  # 使用矩形
-        right_left, top, column_width, column_height
-    )
-    recom_box.fill.solid()
-    recom_box.fill.fore_color.rgb = RGBColor(255, 248, 240)  # 淺橙色背景
-    recom_box.line.color.rgb = RGBColor(250, 214, 165)  # 淺橙色邊框
-    
-    # 2. 添加標題
-    recom_title = shapes.add_textbox(
-        right_left, top + Inches(0.4),
-        column_width, Inches(0.6)
-    )
-    recom_title_para = recom_title.text_frame.add_paragraph()
-    recom_title_para.text = "具體建議"
-    recom_title_para.font.size = Pt(24)
-    recom_title_para.font.bold = True
-    recom_title_para.font.color.rgb = RGBColor(230, 126, 34)
-    recom_title_para.alignment = PP_ALIGN.CENTER
-    
-    # 3. 添加內容
-    recom_content = shapes.add_textbox(
-        right_left + Inches(0.3), top + Inches(1.3),
-        column_width - Inches(0.6), column_height - Inches(1.5)
-    )
-    recom_content.text_frame.word_wrap = True
-    
-    for item in summary_data['recommendations']:
-        p = recom_content.text_frame.add_paragraph()
-        p.text = f"• {item}"
-        p.font.size = Pt(16)
-        p.font.color.rgb = RGBColor(60, 60, 60)
-        p.space_after = Pt(10)  # 段落間距
-    
-    return slide
+def add_ux_slide(prs, app, app_name, logo):
+    slide = add_content_header(prs, f"{app_name} - 用戶體驗分析", logo)
+    width, lefts = column_positions(2)
 
-def add_app_header_slide(prs, app_name, app_logo_url):
-    """創建應用程式分析的標題頁面，風格與總結分析頁面一致"""
-    slide = prs.slides.add_slide(prs.slide_layouts[1])
-    shapes = slide.shapes
-    
-    # 添加淺藍灰色背景，與總結分析頁面一致
-    background = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE, 0, 0, prs.slide_width, prs.slide_height
-    )
-    background.fill.solid()
-    background.fill.fore_color.rgb = RGBColor(248, 250, 252)  # 淺藍灰色背景，與總結分析頁面相同
-    background.line.fill.background()
-    
-    # 設定通用主色調
-    main_color = RGBColor(30, 144, 255)  # 預設藍色
-    logo_background_color = RGBColor(255, 255, 255)  # 預設白色背景
-    
-    # 嘗試下載和轉換圖片
-    logo_path = None
-    if app_logo_url:
-        try:
-            logo_path = download_and_convert_image(app_logo_url, app_name)
-        except Exception as e:
-            logger.error(f"Error downloading logo for app header slide: {str(e)}")
-    
-    # 垂直置中的位置計算
-    vertical_center = prs.slide_height / 2
-    logo_height = Inches(1.8)
-    title_height = Inches(1.0)
-    total_height = logo_height + Inches(0.5) + title_height  # logo + 間距 + 標題
-    
-    start_y = vertical_center - (total_height / 2)  # 從這個位置開始放置元素
-    
-    # 如果有Logo，放置在標題上方並垂直置中
-    if logo_path and os.path.exists(logo_path):
-        # 為Logo創建背景框（圓角矩形），水平置中
-        logo_width = Inches(1.8)
-        logo_left = (prs.slide_width - logo_width) / 2
-        
-        logo_box = shapes.add_shape(
-            MSO_SHAPE.ROUNDED_RECTANGLE,
-            logo_left, start_y,  # 水平置中，垂直位於計算的起始位置
-            logo_width, logo_height  # 寬度和高度
-        )
-        logo_box.fill.solid()
-        logo_box.fill.fore_color.rgb = logo_background_color
-        logo_box.line.color.rgb = main_color
-        
-        # 添加應用標誌，在框內置中
-        icon_width = Inches(1.4)
-        icon_left = logo_left + (logo_width - icon_width) / 2
-        icon_top = start_y + (logo_height - icon_width) / 2
-        
-        icon = shapes.add_picture(
-            logo_path,
-            icon_left, icon_top,  # 在框內水平和垂直置中
-            width=icon_width  # 寬度
-        )
-        
-        # 標題的位置向下移動到Logo下方
-        title_top = start_y + logo_height + Inches(0.5)
-    else:
-        # 如果沒有Logo，標題直接垂直置中
-        title_top = vertical_center - (title_height / 2)
-    
-    # 添加應用名稱標題 - 水平置中
-    title_width = Inches(10)
-    title_left = (prs.slide_width - title_width) / 2
-    
-    title_box = shapes.add_textbox(
-        title_left, title_top,
-        title_width, title_height
-    )
-    title_frame = title_box.text_frame
-    title_para = title_frame.add_paragraph()
-    
-    # 直接使用 app_name
-    title_para.text = f"{app_name} 應用程式分析"
-    title_para.font.size = Pt(40)
-    title_para.font.bold = True
-    title_para.font.color.rgb = main_color
-    title_para.alignment = PP_ALIGN.CENTER  # 水平置中對齊
-    
-    # 清理臨時文件
-    if logo_path and os.path.exists(logo_path):
-        try:
-            os.remove(logo_path)
-            original_path = os.path.join(os.path.dirname(logo_path), f"{app_name}_original")
-            if os.path.exists(original_path):
-                os.remove(original_path)
-            temp_dir = os.path.dirname(logo_path)
-            if os.path.exists(temp_dir):
-                os.rmdir(temp_dir)
-        except Exception as cleanup_error:
-            logger.warning(f"Error cleaning up temp files: {str(cleanup_error)}")
-    
-    return slide
+    # 左側：六個面向的分數長條圖
+    left = lefts[0]
+    add_card(slide, left, CONTENT_TOP, width, CONTENT_HEIGHT)
+    add_line(slide, "體驗分數（滿分 100）", left + PADDING, CONTENT_TOP + PADDING, width - PADDING * 2, 0.45, 22, bold=True)
+    label_width, value_width = 1.5, 0.95
+    bar_left = left + PADDING + label_width
+    bar_width = width - PADDING * 2 - label_width - value_width
+    row_height = (CONTENT_HEIGHT - PADDING * 2 - 0.75) / len(UX_LABELS)
+    for index, (key, label) in enumerate(UX_LABELS):
+        score = to_number(safe_get(app, 'uxScores', key))
+        middle = CONTENT_TOP + PADDING + 0.75 + row_height * (index + 0.5)
+        add_line(slide, label, left + PADDING, middle - 0.25, label_width, 0.5, 18,
+                 COLOR_INK_SOFT, anchor=MSO_ANCHOR.MIDDLE)
+        add_rect(slide, bar_left, middle - 0.13, bar_width, 0.26, COLOR_TRACK)
+        if score is not None:
+            score = min(100.0, max(0.0, score))
+            if score > 0:
+                add_rect(slide, bar_left, middle - 0.13, bar_width * score / 100, 0.26, COLOR_INK)
+        add_line(slide, "無評論" if score is None else format_number(score),
+                 bar_left + bar_width + 0.2, middle - 0.25, value_width - 0.2, 0.5,
+                 20 if score is not None else 14, COLOR_INK if score is not None else COLOR_INK_SOFT,
+                 bold=score is not None, anchor=MSO_ANCHOR.MIDDLE, min_size=12)
 
-def add_app_analysis_slide(prs, app):
-    """向簡報添加應用分析頁面"""
-    # 首先添加應用標題頁
-    add_app_header_slide(prs, app['name'], app.get('logo', None))
-    
-    # 然後添加標準內容頁面
-    # App Overview
-    add_content_slide(
-        prs,
-        f"{app['name']} - 概述",
-        {
-            "基本資訊": {
-                "iOS 評分": f"{app['ratings']['ios']} ⭐",
-                "Android 評分": f"{app['ratings']['android']} ⭐",
-                "總評論數": f"{app['reviews']['count']} 則"
-            },
-            "核心功能": app['features']['core'],
-            "主要優勢": app['features']['advantages'],
-            "待改進項目": app['features']['improvements']
-        },
-        app.get('logo', None),
-        app['name']
-    )
-    
-    # App UX Analysis
-    add_content_slide(
-        prs,
-        f"{app['name']} - 用戶體驗分析",
-        {
-            "用戶體驗評分": {
-                "會員登入": f"{app['uxScores']['memberlogin']}%",
-                "搜尋功能": f"{app['uxScores']['search']}%",
-                "商品相關": f"{app['uxScores']['product']}%",
-                "結帳付款": f"{app['uxScores']['checkout']}%",
-                "客戶服務": f"{app['uxScores']['service']}%",
-                "其他功能": f"{app['uxScores']['other']}%"
-            },
-            "優勢分析": app['uxAnalysis']['strengths'],
-            "改進建議": app['uxAnalysis']['improvements'],
-            "分析摘要": app['uxAnalysis']['summary']
-        },
-        app.get('logo', None),
-        app['name']
-    )
-    
-    # App Review Analysis
-    add_content_slide(
-        prs,
-        f"{app['name']} - 評論分析",
-        {
-            "評論統計": {
-                "正面評價": f"{app['reviews']['stats']['positive']}%",
-                "負面評價": f"{app['reviews']['stats']['negative']}%"
-            },
-            "用戶好評項目": app['reviews']['analysis']['advantages'],
-            "用戶反饋問題": app['reviews']['analysis']['improvements'],
-            "評論分析摘要": app['reviews']['analysis']['summary']
-        },
-        app.get('logo', None),
-        app['name']
-    )
+    # 右側：文字分析
+    analysis = safe_get(app, 'uxAnalysis', default={})
+    blocks = section("優勢", safe_get(analysis, 'strengths')) + section("改進建議", safe_get(analysis, 'improvements'))
+    blocks += [("heading", "摘要"), ("text", safe_get(analysis, 'summary') or NO_DATA)]
+    add_text_card(slide, blocks, lefts[1], CONTENT_TOP, width, CONTENT_HEIGHT)
+
+
+def add_review_slide(prs, app, app_name, logo):
+    slide = add_content_header(prs, f"{app_name} - 評論分析", logo)
+    width, lefts = column_positions(2)
+    inner = width - PADDING * 2
+
+    # 左側：正負面比例與摘要
+    left = lefts[0]
+    add_card(slide, left, CONTENT_TOP, width, CONTENT_HEIGHT)
+    positive = to_number(safe_get(app, 'reviews', 'stats', 'positive'))
+    negative = to_number(safe_get(app, 'reviews', 'stats', 'negative'))
+    for offset, label, value, color in [
+        (0, "正面評論", positive, COLOR_POSITIVE), (inner / 2, "負面評論", negative, COLOR_NEGATIVE)
+    ]:
+        add_line(slide, label, left + PADDING + offset, CONTENT_TOP + PADDING, inner / 2, 0.35, 16, COLOR_INK_SOFT)
+        add_line(slide, NO_DATA if value is None else f"{format_number(value)}%",
+                 left + PADDING + offset, CONTENT_TOP + PADDING + 0.4, inner / 2, 0.8, 38, color, bold=True)
+    bar_top = CONTENT_TOP + PADDING + 1.4
+    add_rect(slide, left + PADDING, bar_top, inner, 0.26, COLOR_TRACK)
+    share = lambda value: min(100.0, max(0.0, value or 0)) / 100
+    positive_width = inner * share(positive)
+    negative_width = min(inner * share(negative), inner - positive_width)
+    if positive_width > 0:
+        add_rect(slide, left + PADDING, bar_top, positive_width, 0.26, COLOR_POSITIVE)
+    if negative_width > 0:
+        add_rect(slide, left + PADDING + inner - negative_width, bar_top, negative_width, 0.26, COLOR_NEGATIVE)
+    summary_top = bar_top + 0.7
+    analysis = safe_get(app, 'reviews', 'analysis', default={})
+    add_blocks(slide, [("heading", "摘要"), ("text", safe_get(analysis, 'summary') or NO_DATA)],
+               left + PADDING, summary_top, inner, CONTENT_TOP + CONTENT_HEIGHT - PADDING - summary_top)
+
+    # 右側：好評與問題
+    add_text_card(slide,
+                  section("用戶好評", safe_get(analysis, 'advantages')) + section("用戶反映的問題", safe_get(analysis, 'improvements')),
+                  lefts[1], CONTENT_TOP, width, CONTENT_HEIGHT)
+
+
+def add_summary_slide(prs, summary):
+    slide = add_content_header(prs, "競品分析總結")
+    width, lefts = column_positions(3)
+    for left, (title, key) in zip(lefts, [("關鍵數據", 'dataSupport'), ("關鍵發現", 'keyFindings'), ("具體建議", 'recommendations')]):
+        add_text_card(slide, section(title, safe_get(summary, key)), left, CONTENT_TOP, width, CONTENT_HEIGHT)
+
+
+def add_app_slides(prs, app):
+    app_name = str(app.get('name') or '未知應用')
+    logo = download_logo(app.get('logo'), app_name)
+    add_app_header_slide(prs, app_name, logo)
+    app_name = shorten(app_name, 20)  # 內容頁標題要留位置給頁名
+    add_overview_slide(prs, app, app_name, logo)
+    add_ux_slide(prs, app, app_name, logo)
+    add_review_slide(prs, app, app_name, logo)
+
 
 def generate_competitive_analysis_ppt(input_file: str, output_file: str):
     """Generate a competitive analysis PowerPoint presentation."""
@@ -846,20 +452,25 @@ def generate_competitive_analysis_ppt(input_file: str, output_file: str):
 
         # Add title slide
         try:
-            add_title_slide(prs, data['title'], data['date'])
+            add_cover_slide(prs, data['title'], data['date'])
             logger.info("Added title slide")
         except Exception as e:
             logger.error(f"Error adding title slide: {str(e)}")
             raise RuntimeError(f"Failed to add title slide: {str(e)}")
 
-        # Add content for each app
-        try:
-            for app in data['apps']:
-                logger.info(f"Processing app: {app.get('name', 'Unknown')}")
-                add_app_analysis_slide(prs, app)
-        except Exception as e:
-            logger.error(f"Error processing app data: {str(e)}")
-            raise RuntimeError(f"Failed to process app data: {str(e)}")
+        # Add content for each app. Each app is processed independently so that
+        # a problem with one app's data doesn't discard the slides already
+        # generated for the others.
+        for app in data['apps']:
+            if not isinstance(app, dict):
+                logger.warning(f"Skipping invalid app entry (not an object): {app!r}")
+                continue
+            app_name = app.get('name', 'Unknown')
+            logger.info(f"Processing app: {app_name}")
+            try:
+                add_app_slides(prs, app)
+            except Exception as e:
+                logger.error(f"Error processing app '{app_name}', skipping this app: {str(e)}", exc_info=True)
 
         # Add summary slide
         try:
@@ -872,7 +483,7 @@ def generate_competitive_analysis_ppt(input_file: str, output_file: str):
 
         # Add ending slide
         try:
-            add_ending_slide(prs)
+            add_cover_slide(prs, "謝謝聆聽", "如有任何問題，歡迎提出討論")
             logger.info("Added ending slide")
         except Exception as e:
             logger.error(f"Error adding ending slide: {str(e)}")

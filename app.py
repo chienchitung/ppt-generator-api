@@ -4,14 +4,10 @@ from fastapi.middleware.cors import CORSMiddleware
 import json
 import tempfile
 import os
+import uuid
 import logging
-from pathlib import Path
 from pydantic import BaseModel
-from typing import Dict, Any
 from scripts.generate_ppt import generate_competitive_analysis_ppt
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.requests import Request
-from starlette.responses import Response
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -28,26 +24,11 @@ STORAGE_DIR = os.getenv("STORAGE_DIR", "generated_ppts")
 os.makedirs(STORAGE_DIR, exist_ok=True)
 logger.info(f"Storage directory configured at: {STORAGE_DIR}")
 
-class HTTPSRedirectMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request: Request, call_next):
-        if request.url.scheme == "http":
-            # Log the redirect
-            logger.info(f"Redirecting {request.url} to HTTPS")
-            https_url = str(request.url).replace("http://", "https://", 1)
-            return Response(
-                status_code=301,
-                headers={"Location": https_url}
-            )
-        return await call_next(request)
-
 app = FastAPI(
     title="PPT Generator API",
     description="API for generating competitive analysis PowerPoint presentations",
     version="1.0.0"
 )
-
-# Add HTTPS redirect middleware
-app.add_middleware(HTTPSRedirectMiddleware)
 
 # Configure CORS with more specific settings
 app.add_middleware(
@@ -93,8 +74,9 @@ async def generate_ppt(input_file: UploadFile = File(...)):
                 logger.error(f"Error writing temporary file: {str(e)}")
                 raise HTTPException(status_code=500, detail=f"Error writing temporary file: {str(e)}")
             
-            # Generate output filename
-            output_filename = f"data_analysis.pptx"
+            # Generate a unique output filename so concurrent requests don't
+            # overwrite each other's generated file
+            output_filename = f"data_analysis_{uuid.uuid4().hex}.pptx"
             output_path = os.path.join(STORAGE_DIR, output_filename)
             logger.info(f"Output path set to: {output_path}")
             
@@ -141,29 +123,31 @@ async def generate_ppt(input_file: UploadFile = File(...)):
 @app.get("/download/{filename}")
 async def download_ppt(filename: str):
     logger.info(f"Download requested for file: {filename}")
+
+    # Reject anything that could escape STORAGE_DIR via a path separator
+    if filename != os.path.basename(filename):
+        raise HTTPException(status_code=400, detail="Invalid filename")
+
     try:
         file_path = os.path.join(STORAGE_DIR, filename)
         logger.info(f"Full file path: {file_path}")
-        
+
         if not os.path.exists(file_path):
             logger.error(f"File not found: {file_path}")
             raise HTTPException(status_code=404, detail="File not found")
-            
+
         logger.info("Sending file response")
         response = FileResponse(
             file_path,
             media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
             filename=filename
         )
-        # Add security headers
+        # Add security headers (CORS is already handled by the global CORSMiddleware)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Content-Security-Policy"] = "default-src 'self'"
-        # Add CORS headers
-        response.headers["Access-Control-Allow-Origin"] = "*"
-        response.headers["Access-Control-Allow-Methods"] = "GET, OPTIONS"
-        response.headers["Access-Control-Allow-Headers"] = "*"
         return response
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error during file download: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Error downloading file: {str(e)}")

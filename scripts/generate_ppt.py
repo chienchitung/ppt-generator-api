@@ -17,6 +17,18 @@ logger = logging.getLogger(__name__)
 # Logo downloads use verify=False (some app-store CDNs serve bad certs); suppress the resulting warning.
 warnings.filterwarnings("ignore", category=requests.packages.urllib3.exceptions.InsecureRequestWarning)
 
+# Color palette, matched to AppReviews AI's own product (app-reviews-ai-v3.vercel.app)
+# "競品分析" section: ink-on-paper with a single highlighter-yellow accent, plus the
+# site's own positive/negative sentiment colors.
+COLOR_BG = RGBColor(0xF1, 0xF4, 0xF3)        # 頁面底色：淺薄荷灰
+COLOR_CARD = RGBColor(0xFF, 0xFF, 0xFF)      # 卡片/內容底色：白
+COLOR_BORDER = RGBColor(0xD9, 0xDF, 0xDD)    # 邊框：灰綠
+COLOR_INK = RGBColor(0x14, 0x1C, 0x1A)       # 主要文字/標題：墨黑綠
+COLOR_INK_SOFT = RGBColor(0x46, 0x52, 0x4E)  # 次要文字：淺墨色
+COLOR_ACCENT = RGBColor(0xFF, 0xDE, 0x59)    # 強調色：螢光筆黃
+COLOR_POSITIVE = RGBColor(0x1F, 0x5B, 0x94)  # 正面：藍
+COLOR_NEGATIVE = RGBColor(0xB0, 0x38, 0x24)  # 負面：磚紅
+
 def set_slide_size_to_16x9(prs):
     prs.slide_width = Inches(16)
     prs.slide_height = Inches(9)
@@ -24,22 +36,14 @@ def set_slide_size_to_16x9(prs):
 def add_title_slide(prs, title, subtitle):
     slide = prs.slides.add_slide(prs.slide_layouts[0])
     shapes = slide.shapes
-    
+
     # Add background shape
     background = shapes.add_shape(
         MSO_SHAPE.RECTANGLE, 0, 0, prs.slide_width, prs.slide_height
     )
     background.fill.solid()
-    background.fill.fore_color.rgb = RGBColor(240, 248, 255)  # Light blue background
+    background.fill.fore_color.rgb = COLOR_BG
     background.line.fill.background()
-
-    # Add decorative elements
-    left_bar = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE, 0, 0, Inches(1), prs.slide_height
-    )
-    left_bar.fill.solid()
-    left_bar.fill.fore_color.rgb = RGBColor(30, 144, 255)
-    left_bar.line.fill.background()
 
     # Add title
     title_box = shapes.add_textbox(
@@ -50,8 +54,16 @@ def add_title_slide(prs, title, subtitle):
     title_para.text = title
     title_para.font.size = Pt(54)
     title_para.font.bold = True
-    title_para.font.color.rgb = RGBColor(30, 144, 255)
+    title_para.font.color.rgb = COLOR_INK
     title_para.alignment = PP_ALIGN.LEFT
+
+    # Highlighter-yellow accent rule under the title (echoes the site's active-tab underline)
+    accent_rule = shapes.add_shape(
+        MSO_SHAPE.RECTANGLE, Inches(2), Inches(4.4), Inches(3), Inches(0.08)
+    )
+    accent_rule.fill.solid()
+    accent_rule.fill.fore_color.rgb = COLOR_ACCENT
+    accent_rule.line.fill.background()
 
     # Add subtitle (date)
     subtitle_box = shapes.add_textbox(
@@ -61,7 +73,7 @@ def add_title_slide(prs, title, subtitle):
     subtitle_para = subtitle_frame.add_paragraph()
     subtitle_para.text = subtitle
     subtitle_para.font.size = Pt(32)
-    subtitle_para.font.color.rgb = RGBColor(100, 100, 100)
+    subtitle_para.font.color.rgb = COLOR_INK_SOFT
     subtitle_para.alignment = PP_ALIGN.LEFT
 
 def download_and_convert_image(url, app_name):
@@ -119,9 +131,9 @@ def add_content_slide(prs, title, content, app_icon_url=None, app_name=None):
         MSO_SHAPE.RECTANGLE, 0, 0, prs.slide_width, prs.slide_height
     )
     background.fill.solid()
-    background.fill.fore_color.rgb = RGBColor(255, 255, 255)
+    background.fill.fore_color.rgb = COLOR_BG
     background.line.fill.background()
-    
+
     # Add title with app icon if available
     title_left = Inches(1)  # 標題預設位置
     title_width = Inches(13)  # 標題預設寬度
@@ -172,44 +184,72 @@ def add_content_slide(prs, title, content, app_icon_url=None, app_name=None):
     title_para.text = title
     title_para.font.size = Pt(36)
     title_para.font.bold = True
-    title_para.font.color.rgb = RGBColor(30, 144, 255)
-    
+    title_para.font.color.rgb = COLOR_INK
+
+    # Highlighter-yellow accent rule under the title
+    accent_rule = shapes.add_shape(
+        MSO_SHAPE.RECTANGLE, title_left, Inches(1.35), Inches(1.5), Inches(0.06)
+    )
+    accent_rule.fill.solid()
+    accent_rule.fill.fore_color.rgb = COLOR_ACCENT
+    accent_rule.line.fill.background()
+
     content_left = Inches(1)
     content_top = Inches(1.8)
     content_width = Inches(14)
     content_height = Inches(6)
-    
-    content_box = shapes.add_textbox(content_left, content_top, content_width, content_height)
+
+    # White "paper card" behind the content, matching the site's cards on a mint-gray page
+    card = shapes.add_shape(
+        MSO_SHAPE.RECTANGLE, content_left, content_top, content_width, content_height
+    )
+    card.fill.solid()
+    card.fill.fore_color.rgb = COLOR_CARD
+    card.line.color.rgb = COLOR_BORDER
+    card.line.width = Pt(1)
+    card.shadow.inherit = False
+
+    content_box = shapes.add_textbox(
+        content_left + Inches(0.4), content_top + Inches(0.3),
+        content_width - Inches(0.8), content_height - Inches(0.6)
+    )
     tf = content_box.text_frame
     tf.word_wrap = True
-    
+
     for key, value in content.items():
         p = tf.add_paragraph()
         p.text = f"{key}:"
         p.font.bold = True
         p.font.size = Pt(24)
-        p.font.color.rgb = RGBColor(60, 60, 60)
-        
+        p.font.color.rgb = COLOR_INK
+
         if isinstance(value, list):
             for item in value:
                 p = tf.add_paragraph()
                 p.text = f"• {item}"
                 p.font.size = Pt(18)
                 p.level = 1
-                p.font.color.rgb = RGBColor(80, 80, 80)
+                p.font.color.rgb = COLOR_INK_SOFT
         elif isinstance(value, dict):
             for sub_key, sub_value in value.items():
                 p = tf.add_paragraph()
                 p.text = f"• {sub_key}: {sub_value}"
                 p.font.size = Pt(18)
                 p.level = 1
-                p.font.color.rgb = RGBColor(80, 80, 80)
+                if '正面' in str(sub_key):
+                    p.font.color.rgb = COLOR_POSITIVE
+                    p.font.bold = True
+                elif '負面' in str(sub_key):
+                    p.font.color.rgb = COLOR_NEGATIVE
+                    p.font.bold = True
+                else:
+                    p.font.color.rgb = COLOR_INK_SOFT
         else:
             p = tf.add_paragraph()
             p.text = f"• {value}"
             p.font.size = Pt(18)
             p.level = 1
-            p.font.color.rgb = RGBColor(80, 80, 80)
+            p.font.color.rgb = COLOR_INK_SOFT
 
 def add_ending_slide(prs):
     slide = prs.slides.add_slide(prs.slide_layouts[0])
@@ -220,16 +260,8 @@ def add_ending_slide(prs):
         MSO_SHAPE.RECTANGLE, 0, 0, prs.slide_width, prs.slide_height
     )
     background.fill.solid()
-    background.fill.fore_color.rgb = RGBColor(240, 248, 255)  # Light blue background
+    background.fill.fore_color.rgb = COLOR_BG
     background.line.fill.background()
-
-    # Add decorative elements
-    left_bar = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE, 0, 0, Inches(1), prs.slide_height
-    )
-    left_bar.fill.solid()
-    left_bar.fill.fore_color.rgb = RGBColor(30, 144, 255)
-    left_bar.line.fill.background()
 
     # Add title
     title_box = shapes.add_textbox(
@@ -240,8 +272,16 @@ def add_ending_slide(prs):
     title_para.text = "謝謝聆聽"
     title_para.font.size = Pt(54)
     title_para.font.bold = True
-    title_para.font.color.rgb = RGBColor(30, 144, 255)
+    title_para.font.color.rgb = COLOR_INK
     title_para.alignment = PP_ALIGN.LEFT
+
+    # Highlighter-yellow accent rule under the title
+    accent_rule = shapes.add_shape(
+        MSO_SHAPE.RECTANGLE, Inches(2), Inches(4.4), Inches(3), Inches(0.08)
+    )
+    accent_rule.fill.solid()
+    accent_rule.fill.fore_color.rgb = COLOR_ACCENT
+    accent_rule.line.fill.background()
 
     # Add subtitle
     subtitle_box = shapes.add_textbox(
@@ -251,7 +291,7 @@ def add_ending_slide(prs):
     subtitle_para = subtitle_frame.add_paragraph()
     subtitle_para.text = "如有任何問題，歡迎提出討論"
     subtitle_para.font.size = Pt(32)
-    subtitle_para.font.color.rgb = RGBColor(100, 100, 100)
+    subtitle_para.font.color.rgb = COLOR_INK_SOFT
     subtitle_para.alignment = PP_ALIGN.LEFT
 
 def add_summary_slide(prs, summary_data):
@@ -259,14 +299,14 @@ def add_summary_slide(prs, summary_data):
     slide = prs.slides.add_slide(prs.slide_layouts[1])
     shapes = slide.shapes
     
-    # 添加白色背景
+    # 添加背景
     background = shapes.add_shape(
         MSO_SHAPE.RECTANGLE, 0, 0, prs.slide_width, prs.slide_height
     )
     background.fill.solid()
-    background.fill.fore_color.rgb = RGBColor(255, 255, 255)  # 純白色背景
+    background.fill.fore_color.rgb = COLOR_BG
     background.line.fill.background()
-    
+
     # 添加標題
     title_box = shapes.add_textbox(
         Inches(1), Inches(0.5),
@@ -277,7 +317,7 @@ def add_summary_slide(prs, summary_data):
     title_para.text = "競品分析總結"
     title_para.font.size = Pt(40)
     title_para.font.bold = True
-    title_para.font.color.rgb = RGBColor(30, 144, 255)
+    title_para.font.color.rgb = COLOR_INK
     title_para.alignment = PP_ALIGN.CENTER
     
     # 三個方框的佈局
@@ -290,116 +330,57 @@ def add_summary_slide(prs, summary_data):
     start_left = (prs.slide_width - total_width) / 2
     top = Inches(2.2)  # 位於標題下方
     
-    # ===== 左方框：關鍵數據 =====
-    # 1. 創建方框
-    data_box = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE,  # 使用矩形，不是圓角矩形
-        start_left, top, column_width, column_height
-    )
-    data_box.fill.solid()
-    data_box.fill.fore_color.rgb = RGBColor(240, 248, 255)  # 淺藍色背景
-    data_box.line.color.rgb = RGBColor(173, 216, 230)  # 藍色邊框，較淺
-    
-    # 2. 添加標題
-    data_title = shapes.add_textbox(
-        start_left, top + Inches(0.4),
-        column_width, Inches(0.6)
-    )
-    data_title_para = data_title.text_frame.add_paragraph()
-    data_title_para.text = "關鍵數據"
-    data_title_para.font.size = Pt(24)
-    data_title_para.font.bold = True
-    data_title_para.font.color.rgb = RGBColor(30, 144, 255)
-    data_title_para.alignment = PP_ALIGN.CENTER
-    
-    # 4. 添加內容
-    data_content = shapes.add_textbox(
-        start_left + Inches(0.3), top + Inches(1.3),
-        column_width - Inches(0.6), column_height - Inches(1.5)
-    )
-    data_content.text_frame.word_wrap = True
-    
-    for item in summary_data['dataSupport']:
-        p = data_content.text_frame.add_paragraph()
-        p.text = f"• {item}"
-        p.font.size = Pt(16)
-        p.font.color.rgb = RGBColor(60, 60, 60)
-        p.space_after = Pt(10)  # 段落間距
-    
-    # ===== 中間方框：關鍵發現 =====
-    # 1. 創建方框
-    middle_left = start_left + column_width + gap
-    findings_box = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE,  # 使用矩形
-        middle_left, top, column_width, column_height
-    )
-    findings_box.fill.solid()
-    findings_box.fill.fore_color.rgb = RGBColor(240, 255, 240)  # 淺綠色背景
-    findings_box.line.color.rgb = RGBColor(144, 238, 144)  # 淺綠色邊框
-    
-    # 2. 添加標題
-    findings_title = shapes.add_textbox(
-        middle_left, top + Inches(0.4),
-        column_width, Inches(0.6)
-    )
-    findings_title_para = findings_title.text_frame.add_paragraph()
-    findings_title_para.text = "關鍵發現"
-    findings_title_para.font.size = Pt(24)
-    findings_title_para.font.bold = True
-    findings_title_para.font.color.rgb = RGBColor(46, 204, 113)
-    findings_title_para.alignment = PP_ALIGN.CENTER
-    
-    # 4. 添加內容
-    findings_content = shapes.add_textbox(
-        middle_left + Inches(0.3), top + Inches(1.3),
-        column_width - Inches(0.6), column_height - Inches(1.5)
-    )
-    findings_content.text_frame.word_wrap = True
-    
-    for item in summary_data['keyFindings']:
-        p = findings_content.text_frame.add_paragraph()
-        p.text = f"• {item}"
-        p.font.size = Pt(16)
-        p.font.color.rgb = RGBColor(60, 60, 60)
-        p.space_after = Pt(10)  # 段落間距
-    
-    # ===== 右方框：具體建議 =====
-    # 1. 創建方框
-    right_left = middle_left + column_width + gap
-    recom_box = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE,  # 使用矩形
-        right_left, top, column_width, column_height
-    )
-    recom_box.fill.solid()
-    recom_box.fill.fore_color.rgb = RGBColor(255, 248, 240)  # 淺橙色背景
-    recom_box.line.color.rgb = RGBColor(250, 214, 165)  # 淺橙色邊框
-    
-    # 2. 添加標題
-    recom_title = shapes.add_textbox(
-        right_left, top + Inches(0.4),
-        column_width, Inches(0.6)
-    )
-    recom_title_para = recom_title.text_frame.add_paragraph()
-    recom_title_para.text = "具體建議"
-    recom_title_para.font.size = Pt(24)
-    recom_title_para.font.bold = True
-    recom_title_para.font.color.rgb = RGBColor(230, 126, 34)
-    recom_title_para.alignment = PP_ALIGN.CENTER
-    
-    # 3. 添加內容
-    recom_content = shapes.add_textbox(
-        right_left + Inches(0.3), top + Inches(1.3),
-        column_width - Inches(0.6), column_height - Inches(1.5)
-    )
-    recom_content.text_frame.word_wrap = True
-    
-    for item in summary_data['recommendations']:
-        p = recom_content.text_frame.add_paragraph()
-        p.text = f"• {item}"
-        p.font.size = Pt(16)
-        p.font.color.rgb = RGBColor(60, 60, 60)
-        p.space_after = Pt(10)  # 段落間距
-    
+    columns = [
+        (start_left, "關鍵數據", summary_data['dataSupport']),
+        (start_left + column_width + gap, "關鍵發現", summary_data['keyFindings']),
+        (start_left + 2 * (column_width + gap), "具體建議", summary_data['recommendations']),
+    ]
+
+    for col_left, col_title, col_items in columns:
+        # 1. 白色卡片 + 灰綠邊框，呼應網站的卡片風格
+        box = shapes.add_shape(
+            MSO_SHAPE.RECTANGLE, col_left, top, column_width, column_height
+        )
+        box.fill.solid()
+        box.fill.fore_color.rgb = COLOR_CARD
+        box.line.color.rgb = COLOR_BORDER
+        box.line.width = Pt(1)
+        box.shadow.inherit = False
+
+        # 2. 標題
+        title_box = shapes.add_textbox(
+            col_left, top + Inches(0.4), column_width, Inches(0.6)
+        )
+        title_para = title_box.text_frame.add_paragraph()
+        title_para.text = col_title
+        title_para.font.size = Pt(24)
+        title_para.font.bold = True
+        title_para.font.color.rgb = COLOR_INK
+        title_para.alignment = PP_ALIGN.CENTER
+
+        # 強調色底線，呼應網站的螢光筆黃強調色
+        underline = shapes.add_shape(
+            MSO_SHAPE.RECTANGLE,
+            col_left + column_width / 2 - Inches(0.5), top + Inches(1.15),
+            Inches(1), Inches(0.06)
+        )
+        underline.fill.solid()
+        underline.fill.fore_color.rgb = COLOR_ACCENT
+        underline.line.fill.background()
+
+        # 3. 內容
+        content_box = shapes.add_textbox(
+            col_left + Inches(0.3), top + Inches(1.3),
+            column_width - Inches(0.6), column_height - Inches(1.5)
+        )
+        content_box.text_frame.word_wrap = True
+        for item in col_items:
+            p = content_box.text_frame.add_paragraph()
+            p.text = f"• {item}"
+            p.font.size = Pt(16)
+            p.font.color.rgb = COLOR_INK_SOFT
+            p.space_after = Pt(10)  # 段落間距
+
     return slide
 
 def add_app_header_slide(prs, app_name, app_logo_url):
@@ -407,17 +388,17 @@ def add_app_header_slide(prs, app_name, app_logo_url):
     slide = prs.slides.add_slide(prs.slide_layouts[1])
     shapes = slide.shapes
     
-    # 添加淺藍灰色背景，與總結分析頁面一致
+    # 添加淺薄荷灰色背景，與其他頁面一致
     background = shapes.add_shape(
         MSO_SHAPE.RECTANGLE, 0, 0, prs.slide_width, prs.slide_height
     )
     background.fill.solid()
-    background.fill.fore_color.rgb = RGBColor(248, 250, 252)  # 淺藍灰色背景，與總結分析頁面相同
+    background.fill.fore_color.rgb = COLOR_BG
     background.line.fill.background()
-    
+
     # 設定通用主色調
-    main_color = RGBColor(30, 144, 255)  # 預設藍色
-    logo_background_color = RGBColor(255, 255, 255)  # 預設白色背景
+    main_color = COLOR_INK  # 標題與 logo 邊框色
+    logo_background_color = COLOR_CARD  # 白色背景
     
     # 嘗試下載和轉換圖片
     logo_path = None
@@ -437,18 +418,20 @@ def add_app_header_slide(prs, app_name, app_logo_url):
     
     # 如果有Logo，放置在標題上方並垂直置中
     if logo_path and os.path.exists(logo_path):
-        # 為Logo創建背景框（圓角矩形），水平置中
+        # 為Logo創建背景框（矩形，與網站的卡片風格一致），水平置中
         logo_width = Inches(1.8)
         logo_left = (prs.slide_width - logo_width) / 2
-        
+
         logo_box = shapes.add_shape(
-            MSO_SHAPE.ROUNDED_RECTANGLE,
+            MSO_SHAPE.RECTANGLE,
             logo_left, start_y,  # 水平置中，垂直位於計算的起始位置
             logo_width, logo_height  # 寬度和高度
         )
         logo_box.fill.solid()
         logo_box.fill.fore_color.rgb = logo_background_color
-        logo_box.line.color.rgb = main_color
+        logo_box.line.color.rgb = COLOR_BORDER
+        logo_box.line.width = Pt(1)
+        logo_box.shadow.inherit = False
         
         # 添加應用標誌，在框內置中
         icon_width = Inches(1.4)
@@ -484,7 +467,17 @@ def add_app_header_slide(prs, app_name, app_logo_url):
     title_para.font.bold = True
     title_para.font.color.rgb = main_color
     title_para.alignment = PP_ALIGN.CENTER  # 水平置中對齊
-    
+
+    # 強調色底線，呼應網站的螢光筆黃強調色
+    underline = shapes.add_shape(
+        MSO_SHAPE.RECTANGLE,
+        prs.slide_width / 2 - Inches(0.75), title_top + title_height + Inches(0.05),
+        Inches(1.5), Inches(0.06)
+    )
+    underline.fill.solid()
+    underline.fill.fore_color.rgb = COLOR_ACCENT
+    underline.line.fill.background()
+
     # 清理臨時文件
     if logo_path and os.path.exists(logo_path):
         try:

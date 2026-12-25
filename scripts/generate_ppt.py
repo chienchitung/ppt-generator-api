@@ -1,125 +1,21 @@
 import json
-import argparse
-import sys
 import logging
-from pathlib import Path
 from pptx import Presentation
 from pptx.util import Inches, Pt
-from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
+from pptx.enum.text import PP_ALIGN
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE
-from pptx.oxml.xmlchemy import OxmlElement
-from pptx.enum.dml import MSO_THEME_COLOR
-import locale
 import requests
-from io import BytesIO
-from datetime import datetime
 import warnings
 from PIL import Image
 import tempfile
 import os
 
-# Suppress InsecureRequestWarning
-warnings.filterwarnings("ignore", category=requests.packages.urllib3.exceptions.InsecureRequestWarning)
-
-# Set locale to handle Chinese characters
-try:
-    locale.setlocale(locale.LC_ALL, 'zh_TW.UTF-8')
-except locale.Error:
-    try:
-        locale.setlocale(locale.LC_ALL, 'zh_TW')
-    except locale.Error:
-        try:
-            locale.setlocale(locale.LC_ALL, '')  # Use system default locale
-        except locale.Error:
-            logger.warning("Could not set Chinese locale. Some characters might not display correctly.")
-
-# Setup logging with UTF-8 encoding
 logging.basicConfig(level=logging.INFO, encoding='utf-8')
 logger = logging.getLogger(__name__)
 
-def convert_webp_to_png(webp_data):
-    """Convert WebP image to PNG format"""
-    try:
-        image = Image.open(webp_data)
-        logger.info(f"Image opened successfully, format: {image.format}, mode: {image.mode}, size: {image.size}")
-        
-        # Convert to RGB mode if needed
-        if image.mode in ('RGBA', 'LA') or (image.mode == 'P' and 'transparency' in image.info):
-            logger.info("Converting image with alpha channel...")
-            # Create a white background
-            background = Image.new('RGBA', image.size, (255, 255, 255))
-            # Paste the image using alpha channel as mask
-            if image.mode == 'RGBA':
-                background.paste(image, mask=image.split()[3])
-            else:
-                background.paste(image)
-            # Convert to RGB
-            image = background.convert('RGB')
-        else:
-            logger.info(f"Converting image without alpha channel from mode: {image.mode}")
-            image = image.convert('RGB')
-        
-        # Save as PNG
-        output = BytesIO()
-        image.save(output, format="PNG")
-        output.seek(0)
-        logger.info("Image successfully converted to PNG")
-        return output
-    except Exception as e:
-        logger.error(f"Error converting WebP to PNG: {str(e)}")
-        # Try a different approach as fallback
-        try:
-            logger.info("Trying alternative conversion method...")
-            image = Image.open(webp_data)
-            output = BytesIO()
-            # Try saving as JPEG if PNG fails
-            image.convert('RGB').save(output, format="JPEG")
-            output.seek(0)
-            logger.info("Image successfully converted to JPEG as fallback")
-            return output
-        except Exception as e2:
-            logger.error(f"Error in fallback conversion: {str(e2)}")
-            return None
-
-def download_image(url):
-    try:
-        headers = {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
-        }
-        response = requests.get(url, headers=headers, verify=False, timeout=10)
-        response.raise_for_status()
-        image_data = BytesIO(response.content)
-        
-        # Check if it's a WebP image and convert if needed
-        if url.lower().endswith('.webp') or '.webp' in url.lower():
-            logger.info(f"Converting WebP image from {url} to PNG")
-            return convert_webp_to_png(image_data)
-        
-        return image_data
-    except requests.exceptions.SSLError as e:
-        logger.error(f"SSL Error downloading image from {url}: {str(e)}")
-        try:
-            # Retry without SSL verification
-            response = requests.get(url, headers=headers, verify=False, timeout=10)
-            response.raise_for_status()
-            image_data = BytesIO(response.content)
-            
-            # Check if it's a WebP image and convert if needed
-            if url.lower().endswith('.webp') or '.webp' in url.lower():
-                logger.info(f"Converting WebP image from {url} to PNG")
-                return convert_webp_to_png(image_data)
-            
-            return image_data
-        except Exception as e:
-            logger.error(f"Error retrying download without SSL verification from {url}: {str(e)}")
-            return None
-    except requests.exceptions.RequestException as e:
-        logger.error(f"Error downloading image from {url}: {str(e)}")
-        return None
-    except Exception as e:
-        logger.error(f"Unexpected error downloading image from {url}: {str(e)}")
-        return None
+# Logo downloads use verify=False (some app-store CDNs serve bad certs); suppress the resulting warning.
+warnings.filterwarnings("ignore", category=requests.packages.urllib3.exceptions.InsecureRequestWarning)
 
 def set_slide_size_to_16x9(prs):
     prs.slide_width = Inches(16)
@@ -167,42 +63,6 @@ def add_title_slide(prs, title, subtitle):
     subtitle_para.font.size = Pt(32)
     subtitle_para.font.color.rgb = RGBColor(100, 100, 100)
     subtitle_para.alignment = PP_ALIGN.LEFT
-
-def add_section_slide(prs, title):
-    slide = prs.slides.add_slide(prs.slide_layouts[2])
-    shapes = slide.shapes
-    
-    # Add gradient background
-    background = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE, 0, 0, prs.slide_width, prs.slide_height
-    )
-    background.fill.solid()
-    background.fill.fore_color.rgb = RGBColor(245, 245, 245)
-    background.line.fill.background()
-
-    # Add title
-    title_box = shapes.add_textbox(
-        Inches(2), Inches(3), Inches(12), Inches(1.5)
-    )
-    title_frame = title_box.text_frame
-    title_para = title_frame.add_paragraph()
-    title_para.text = title
-    title_para.font.size = Pt(48)
-    title_para.font.bold = True
-    title_para.font.color.rgb = RGBColor(30, 144, 255)
-    title_para.alignment = PP_ALIGN.LEFT
-    
-    # Add decorative line
-    line = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE,
-        Inches(2),
-        Inches(4.5),
-        Inches(12),
-        Inches(0.05)
-    )
-    line.fill.solid()
-    line.fill.fore_color.rgb = RGBColor(30, 144, 255)
-    line.line.fill.background()
 
 def download_and_convert_image(url, app_name):
     """Download image and convert to PNG if needed, saving it to a temp file to ensure reliability"""
@@ -350,117 +210,6 @@ def add_content_slide(prs, title, content, app_icon_url=None, app_name=None):
             p.font.size = Pt(18)
             p.level = 1
             p.font.color.rgb = RGBColor(80, 80, 80)
-
-def add_comparison_slide(prs, title, apps_data):
-    slide = prs.slides.add_slide(prs.slide_layouts[1])
-    shapes = slide.shapes
-    
-    # Add background
-    background = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE, 0, 0, prs.slide_width, prs.slide_height
-    )
-    background.fill.solid()
-    background.fill.fore_color.rgb = RGBColor(255, 255, 255)
-    background.line.fill.background()
-    
-    title_shape = shapes.title
-    title_shape.text = title
-    title_shape.text_frame.paragraphs[0].font.size = Pt(36)
-    title_shape.text_frame.paragraphs[0].font.color.rgb = RGBColor(30, 144, 255)
-    
-    # Calculate layout for comparison boxes
-    box_width = Inches(4.5)
-    box_height = Inches(6)
-    gap = Inches(0.5)
-    start_left = (prs.slide_width - (box_width * len(apps_data) + gap * (len(apps_data) - 1))) / 2
-    top = Inches(2)
-    
-    for i, app in enumerate(apps_data):
-        left = start_left + (box_width + gap) * i
-        box = shapes.add_shape(
-            MSO_SHAPE.ROUNDED_RECTANGLE,
-            left, top, box_width, box_height
-        )
-        box.fill.solid()
-        box.fill.fore_color.rgb = RGBColor(245, 245, 245)
-        box.line.color.rgb = RGBColor(200, 200, 200)
-        
-        tf = box.text_frame
-        tf.word_wrap = True
-        
-        p = tf.add_paragraph()
-        p.text = app["name"]
-        p.font.bold = True
-        p.font.size = Pt(20)
-        p.alignment = PP_ALIGN.CENTER
-        
-        # Add content specific to comparison type
-        add_comparison_content(tf, app)
-
-def add_comparison_content(text_frame, app_data):
-    # Add specific comparison content based on the data
-    pass  # Implementation will be added based on specific comparison needs
-
-def add_chapter_slide(prs, chapter_data):
-    slide = prs.slides.add_slide(prs.slide_layouts[1])
-    shapes = slide.shapes
-    
-    # Add background
-    background = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE, 0, 0, prs.slide_width, prs.slide_height
-    )
-    background.fill.solid()
-    background.fill.fore_color.rgb = RGBColor(255, 255, 255)
-    background.line.fill.background()
-    
-    # Add title
-    title_box = shapes.add_textbox(
-        Inches(1), Inches(0.5),
-        Inches(14), Inches(1)
-    )
-    title_frame = title_box.text_frame
-    title_para = title_frame.add_paragraph()
-    title_para.text = chapter_data["title"]
-    title_para.font.size = Pt(36)
-    title_para.font.bold = True
-    title_para.font.color.rgb = RGBColor(30, 144, 255)
-    
-    # Add content sections
-    sections = [
-        ("關鍵發現", chapter_data["keyFindings"]),
-        ("關鍵數據", chapter_data["dataSupport"]),
-        ("建議", chapter_data["recommendations"])
-    ]
-    
-    current_top = Inches(2)
-    for section_title, section_content in sections:
-        # Add section title
-        section_title_box = shapes.add_textbox(
-            Inches(1), current_top,
-            Inches(14), Inches(0.5)
-        )
-        section_title_frame = section_title_box.text_frame
-        section_title_para = section_title_frame.add_paragraph()
-        section_title_para.text = section_title
-        section_title_para.font.size = Pt(24)
-        section_title_para.font.bold = True
-        section_title_para.font.color.rgb = RGBColor(60, 60, 60)
-        
-        # Add section content
-        content_box = shapes.add_textbox(
-            Inches(1), current_top + Inches(0.7),
-            Inches(14), Inches(1.8)
-        )
-        content_frame = content_box.text_frame
-        content_frame.word_wrap = True
-        
-        for item in section_content:
-            p = content_frame.add_paragraph()
-            p.text = f"• {item}"
-            p.font.size = Pt(18)
-            p.font.color.rgb = RGBColor(80, 80, 80)
-        
-        current_top += Inches(2.5)
 
 def add_ending_slide(prs):
     slide = prs.slides.add_slide(prs.slide_layouts[0])

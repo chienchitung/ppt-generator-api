@@ -1,8 +1,8 @@
 import json
 import logging
 from pptx import Presentation
-from pptx.util import Inches, Pt
-from pptx.enum.text import PP_ALIGN
+from pptx.util import Inches, Pt, Emu
+from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE
 from pptx.chart.data import CategoryChartData
@@ -70,35 +70,43 @@ def add_title_with_accent(shapes, text, left, top, width, height, font_size=Pt(3
     accent_rule.line.fill.background()
     return rule_top + Inches(0.06)
 
-def add_top_right_icon(shapes, prs, app_icon_url, app_name):
-    """在投影片右上角放置 App 圖示。回傳是否成功加入（用於縮短標題寬度避免重疊）。"""
-    if not (app_icon_url and app_name):
+def add_top_right_icon(shapes, prs, logo_path):
+    """在投影片右上角放置已下載好的 App 圖示本機檔案。回傳是否成功加入（用於縮短標題寬度避免重疊）。"""
+    if not (logo_path and os.path.exists(logo_path)):
         return False
     try:
-        local_image_path = download_and_convert_image(app_icon_url, app_name)
-        if not (local_image_path and os.path.exists(local_image_path)):
-            logger.warning("Local image file not created, skipping add_picture")
-            return False
-
         shapes.add_picture(
-            local_image_path,
+            logo_path,
             prs.slide_width - Inches(1.5), Inches(0.5),
             height=Inches(1)
         )
-        try:
-            os.remove(local_image_path)
-            original_path = os.path.join(os.path.dirname(local_image_path), f"{app_name}_original")
-            if os.path.exists(original_path):
-                os.remove(original_path)
-            temp_dir = os.path.dirname(local_image_path)
-            if os.path.exists(temp_dir):
-                os.rmdir(temp_dir)
-        except Exception as cleanup_error:
-            logger.warning(f"Error cleaning up temp files: {str(cleanup_error)}")
         return True
     except Exception as e:
         logger.error(f"Error adding app icon from local file: {str(e)}")
         return False
+
+def to_inches(length):
+    """將 EMU 數值轉換成英吋的浮點數。多數 Length 之間的四則運算在這個 python-pptx
+    版本會退化成一般的 int/float（不保留 Length 型別，也就不再有 .inches 屬性），
+    所以統一用 914400 EMU = 1 吋 直接換算，而不是依賴 .inches。"""
+    return length / 914400
+
+def fit_bullet_font_size(sections, box_width_in, box_height_in, default_size=14, min_size=10):
+    """粗略估算條列內容塞進卡片所需的總高度（以字元數估計換行數），
+    字級太大會溢出卡片時就逐級縮小，避免文字跑出卡片邊界。"""
+    for size in range(default_size, min_size - 1, -2):
+        chars_per_line = max(int(box_width_in * 72 / size), 5)
+        heading_line_in = (size + 4) * 1.3 / 72
+        bullet_line_in = size * 1.35 / 72
+        total_in = 0.0
+        for heading, items in sections:
+            total_in += heading_line_in
+            for item in items:
+                lines = max(1, -(-len(str(item)) // chars_per_line))
+                total_in += lines * bullet_line_in
+        if total_in <= box_height_in:
+            return size
+    return min_size
 
 def add_insight_banner(shapes, left, top, width, text):
     """重點洞察：淺色底 + 左側螢光筆黃色塊，呼應顧問報告常見的『結論先行』手法。"""
@@ -117,7 +125,7 @@ def add_insight_banner(shapes, left, top, width, text):
 
     tf = shapes.add_textbox(left + Inches(0.3), top, width - Inches(0.6), height).text_frame
     tf.word_wrap = True
-    tf.vertical_anchor = 1  # MSO_ANCHOR.MIDDLE
+    tf.vertical_anchor = MSO_ANCHOR.MIDDLE
     p = tf.paragraphs[0]
     p.text = f"重點洞察：{text}"
     p.font.size = Pt(16)
@@ -144,17 +152,17 @@ def add_kpi_tile(shapes, left, top, width, height, label, value):
     label_para.font.color.rgb = COLOR_INK_SOFT
     label_para.alignment = PP_ALIGN.CENTER
 
-def add_bullet_section(tf, heading, items, first=False):
-    """在既有 text_frame 中加入一個小節：粗體標題 + 條列內容。"""
+def add_bullet_section(tf, heading, items, first=False, bullet_size=14):
+    """在既有 text_frame 中加入一個小節：粗體標題 + 條列內容。bullet_size 可由 fit_bullet_font_size 動態決定。"""
     p = tf.paragraphs[0] if first and not tf.paragraphs[0].runs else tf.add_paragraph()
     p.text = heading
     p.font.bold = True
-    p.font.size = Pt(18)
+    p.font.size = Pt(bullet_size + 4)
     p.font.color.rgb = COLOR_INK
     for item in items:
         bullet = tf.add_paragraph()
         bullet.text = f"• {item}"
-        bullet.font.size = Pt(14)
+        bullet.font.size = Pt(bullet_size)
         bullet.level = 1
         bullet.font.color.rgb = COLOR_INK_SOFT
         bullet.space_after = Pt(4)
@@ -268,13 +276,26 @@ def download_and_convert_image(url, app_name):
         logger.error(f"Error in download_and_convert_image: {str(e)}")
         return None
 
-def add_overview_slide(prs, app_name, app):
+def cleanup_temp_image(logo_path, app_name):
+    """清理 download_and_convert_image 產生的暫存檔與暫存目錄。"""
+    try:
+        os.remove(logo_path)
+        original_path = os.path.join(os.path.dirname(logo_path), f"{app_name}_original")
+        if os.path.exists(original_path):
+            os.remove(original_path)
+        temp_dir = os.path.dirname(logo_path)
+        if os.path.exists(temp_dir):
+            os.rmdir(temp_dir)
+    except Exception as cleanup_error:
+        logger.warning(f"Error cleaning up temp files: {str(cleanup_error)}")
+
+def add_overview_slide(prs, app_name, app, logo_path=None):
     """概述頁：KPI 卡片（評分／評論數）+ 三欄式功能卡片，取代純條列文字。"""
     slide = prs.slides.add_slide(prs.slide_layouts[1])
     shapes = slide.shapes
     add_background(shapes, prs)
 
-    has_icon = add_top_right_icon(shapes, prs, app.get('logo', None), app_name)
+    has_icon = add_top_right_icon(shapes, prs, logo_path)
     title_width = Inches(11) if has_icon else Inches(13)
     content_bottom = add_title_with_accent(shapes, f"{app_name} - 概述", Inches(1), Inches(0.5), title_width, Inches(1))
 
@@ -305,22 +326,24 @@ def add_overview_slide(prs, app_name, app):
     for i, (heading, items) in enumerate(sections):
         left = Inches(1) + i * (col_width + gap)
         add_card(shapes, left, card_top, col_width, card_height)
+        box_width = col_width - Inches(0.5)
+        box_height = card_height - Inches(0.4)
+        font_size = fit_bullet_font_size([(heading, items)], to_inches(box_width), to_inches(box_height))
         tf = shapes.add_textbox(
-            left + Inches(0.25), card_top + Inches(0.2),
-            col_width - Inches(0.5), card_height - Inches(0.4)
+            left + Inches(0.25), card_top + Inches(0.2), box_width, box_height
         ).text_frame
         tf.word_wrap = True
-        add_bullet_section(tf, heading, items, first=True)
+        add_bullet_section(tf, heading, items, first=True, bullet_size=font_size)
 
     return slide
 
-def add_ux_analysis_slide(prs, app_name, app):
+def add_ux_analysis_slide(prs, app_name, app, logo_path=None):
     """用戶體驗分析頁：左側六大面向長條圖，右側優勢／改進建議。"""
     slide = prs.slides.add_slide(prs.slide_layouts[1])
     shapes = slide.shapes
     add_background(shapes, prs)
 
-    has_icon = add_top_right_icon(shapes, prs, app.get('logo', None), app_name)
+    has_icon = add_top_right_icon(shapes, prs, logo_path)
     title_width = Inches(11) if has_icon else Inches(13)
     content_bottom = add_title_with_accent(shapes, f"{app_name} - 用戶體驗分析", Inches(1), Inches(0.5), title_width, Inches(1))
 
@@ -371,23 +394,27 @@ def add_ux_analysis_slide(prs, app_name, app):
     text_left = chart_left + chart_width + Inches(0.3)
     text_width = Inches(15) - text_left
     add_card(shapes, text_left, body_top, text_width, body_height)
-    tf = shapes.add_textbox(
-        text_left + Inches(0.3), body_top + Inches(0.25),
-        text_width - Inches(0.6), body_height - Inches(0.5)
-    ).text_frame
+    strengths = format_list(safe_get(app, 'uxAnalysis', 'strengths'))
+    improvements = format_list(safe_get(app, 'uxAnalysis', 'improvements'))
+    box_width = text_width - Inches(0.6)
+    box_height = body_height - Inches(0.5)
+    font_size = fit_bullet_font_size(
+        [("優勢分析", strengths), ("改進建議", improvements)], to_inches(box_width), to_inches(box_height)
+    )
+    tf = shapes.add_textbox(text_left + Inches(0.3), body_top + Inches(0.25), box_width, box_height).text_frame
     tf.word_wrap = True
-    add_bullet_section(tf, "優勢分析", format_list(safe_get(app, 'uxAnalysis', 'strengths')), first=True)
-    add_bullet_section(tf, "改進建議", format_list(safe_get(app, 'uxAnalysis', 'improvements')))
+    add_bullet_section(tf, "優勢分析", strengths, first=True, bullet_size=font_size)
+    add_bullet_section(tf, "改進建議", improvements, bullet_size=font_size)
 
     return slide
 
-def add_review_analysis_slide(prs, app_name, app):
+def add_review_analysis_slide(prs, app_name, app, logo_path=None):
     """評論分析頁：左側正面／負面評價圓餅圖，右側好評項目與反饋問題。"""
     slide = prs.slides.add_slide(prs.slide_layouts[1])
     shapes = slide.shapes
     add_background(shapes, prs)
 
-    has_icon = add_top_right_icon(shapes, prs, app.get('logo', None), app_name)
+    has_icon = add_top_right_icon(shapes, prs, logo_path)
     title_width = Inches(11) if has_icon else Inches(13)
     content_bottom = add_title_with_accent(shapes, f"{app_name} - 評論分析", Inches(1), Inches(0.5), title_width, Inches(1))
 
@@ -439,13 +466,17 @@ def add_review_analysis_slide(prs, app_name, app):
     text_left = chart_left + chart_width + Inches(0.3)
     text_width = Inches(15) - text_left
     add_card(shapes, text_left, body_top, text_width, body_height)
-    tf = shapes.add_textbox(
-        text_left + Inches(0.3), body_top + Inches(0.25),
-        text_width - Inches(0.6), body_height - Inches(0.5)
-    ).text_frame
+    advantages = format_list(safe_get(app, 'reviews', 'analysis', 'advantages'))
+    problems = format_list(safe_get(app, 'reviews', 'analysis', 'improvements'))
+    box_width = text_width - Inches(0.6)
+    box_height = body_height - Inches(0.5)
+    font_size = fit_bullet_font_size(
+        [("用戶好評項目", advantages), ("用戶反饋問題", problems)], to_inches(box_width), to_inches(box_height)
+    )
+    tf = shapes.add_textbox(text_left + Inches(0.3), body_top + Inches(0.25), box_width, box_height).text_frame
     tf.word_wrap = True
-    add_bullet_section(tf, "用戶好評項目", format_list(safe_get(app, 'reviews', 'analysis', 'advantages')), first=True)
-    add_bullet_section(tf, "用戶反饋問題", format_list(safe_get(app, 'reviews', 'analysis', 'improvements')))
+    add_bullet_section(tf, "用戶好評項目", advantages, first=True, bullet_size=font_size)
+    add_bullet_section(tf, "用戶反饋問題", problems, bullet_size=font_size)
 
     return slide
 
@@ -493,17 +524,10 @@ def add_ending_slide(prs):
     subtitle_para.alignment = PP_ALIGN.LEFT
 
 def add_summary_slide(prs, summary_data):
-    """Add a summary slide with the exact layout shown in image 2."""
+    """執行摘要頁：移到簡報最前面（標題頁之後），呼應顧問報告「結論先行」的慣例。"""
     slide = prs.slides.add_slide(prs.slide_layouts[1])
     shapes = slide.shapes
-    
-    # 添加背景
-    background = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE, 0, 0, prs.slide_width, prs.slide_height
-    )
-    background.fill.solid()
-    background.fill.fore_color.rgb = COLOR_BG
-    background.line.fill.background()
+    add_background(shapes, prs)
 
     # 添加標題
     title_box = shapes.add_textbox(
@@ -512,26 +536,26 @@ def add_summary_slide(prs, summary_data):
     )
     title_frame = title_box.text_frame
     title_para = title_frame.add_paragraph()
-    title_para.text = "競品分析總結"
+    title_para.text = "執行摘要"
     title_para.font.size = Pt(40)
     title_para.font.bold = True
     title_para.font.color.rgb = COLOR_INK
     title_para.alignment = PP_ALIGN.CENTER
-    
+
     # 三個方框的佈局
     column_width = Inches(4.5)
     column_height = Inches(5.5)
     gap = Inches(0.7)
-    
+
     # 計算三個方框的起始位置，確保居中
     total_width = column_width * 3 + gap * 2
     start_left = (prs.slide_width - total_width) / 2
     top = Inches(2.2)  # 位於標題下方
-    
+
     columns = [
-        (start_left, "關鍵數據", summary_data['dataSupport']),
-        (start_left + column_width + gap, "關鍵發現", summary_data['keyFindings']),
-        (start_left + 2 * (column_width + gap), "具體建議", summary_data['recommendations']),
+        (start_left, "關鍵數據", summary_data.get('dataSupport') or []),
+        (start_left + column_width + gap, "關鍵發現", summary_data.get('keyFindings') or []),
+        (start_left + 2 * (column_width + gap), "具體建議", summary_data.get('recommendations') or []),
     ]
 
     for col_left, col_title, col_items in columns:
@@ -581,31 +605,95 @@ def add_summary_slide(prs, summary_data):
 
     return slide
 
-def add_app_header_slide(prs, app_name, app_logo_url):
-    """創建應用程式分析的標題頁面，風格與總結分析頁面一致"""
+def average_ux_score(app):
+    """六大面向使用者體驗分數的平均值，缺資料的面向不計入平均。"""
+    keys = ['memberlogin', 'search', 'product', 'checkout', 'service', 'other']
+    values = [safe_get(app, 'uxScores', k) for k in keys]
+    values = [v for v in values if isinstance(v, (int, float))]
+    return round(sum(values) / len(values), 1) if values else None
+
+def add_comparison_matrix_slide(prs, apps):
+    """競品比較矩陣：把各 App 的關鍵指標並排對照成一張表，取代分頁翻閱比較。"""
+    valid_apps = [a for a in apps if isinstance(a, dict)]
+    if not valid_apps:
+        return None
+
     slide = prs.slides.add_slide(prs.slide_layouts[1])
     shapes = slide.shapes
-    
-    # 添加淺薄荷灰色背景，與其他頁面一致
-    background = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE, 0, 0, prs.slide_width, prs.slide_height
-    )
-    background.fill.solid()
-    background.fill.fore_color.rgb = COLOR_BG
-    background.line.fill.background()
+    add_background(shapes, prs)
+    add_title_with_accent(shapes, "競品比較矩陣", Inches(1), Inches(0.5), Inches(13), Inches(1))
+
+    criteria = [
+        ("iOS 評分", lambda a: safe_get(a, 'ratings', 'ios'), lambda v: f"{v} ⭐"),
+        ("Android 評分", lambda a: safe_get(a, 'ratings', 'android'), lambda v: f"{v} ⭐"),
+        ("總評論數", lambda a: safe_get(a, 'reviews', 'count'), lambda v: f"{v} 則"),
+        ("正面評價", lambda a: safe_get(a, 'reviews', 'stats', 'positive'), lambda v: f"{v}%"),
+        ("負面評價", lambda a: safe_get(a, 'reviews', 'stats', 'negative'), lambda v: f"{v}%"),
+        ("用戶體驗平均分", average_ux_score, lambda v: f"{v}%"),
+    ]
+
+    rows = len(criteria) + 1
+    cols = len(valid_apps) + 1
+    table_top = Inches(1.8)
+    table_width = Inches(14)
+    table_height = Inches(5.6)
+
+    table = shapes.add_table(rows, cols, Inches(1), table_top, table_width, table_height).table
+
+    label_col_width = Inches(3)
+    app_col_width = Emu(int((table_width - label_col_width) / len(valid_apps)))
+    table.columns[0].width = label_col_width
+    for col_i in range(1, cols):
+        table.columns[col_i].width = app_col_width
+    row_height = Emu(int(table_height / rows))
+    for row in table.rows:
+        row.height = row_height
+
+    def style_cell(cell, bg, color, size, bold=False, align=PP_ALIGN.LEFT):
+        cell.fill.solid()
+        cell.fill.fore_color.rgb = bg
+        cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+        p = cell.text_frame.paragraphs[0]
+        p.font.size = Pt(size)
+        p.font.bold = bold
+        p.font.color.rgb = color
+        p.alignment = align
+
+    white = RGBColor(0xFF, 0xFF, 0xFF)
+    table.cell(0, 0).text = "比較項目"
+    style_cell(table.cell(0, 0), COLOR_INK, white, 16, bold=True, align=PP_ALIGN.CENTER)
+    for col_i, app in enumerate(valid_apps, start=1):
+        cell = table.cell(0, col_i)
+        cell.text = app.get('name') or '未知應用'
+        style_cell(cell, COLOR_INK, white, 16, bold=True, align=PP_ALIGN.CENTER)
+
+    for row_i, (label, getter, formatter) in enumerate(criteria, start=1):
+        label_cell = table.cell(row_i, 0)
+        label_cell.text = label
+        style_cell(label_cell, COLOR_BG, COLOR_INK, 14, bold=True)
+
+        is_positive = '正面' in label
+        is_negative = '負面' in label
+        value_color = COLOR_POSITIVE if is_positive else COLOR_NEGATIVE if is_negative else COLOR_INK
+
+        for col_i, app in enumerate(valid_apps, start=1):
+            value = getter(app)
+            cell = table.cell(row_i, col_i)
+            cell.text = formatter(value) if value is not None else "N/A"
+            style_cell(cell, COLOR_CARD, value_color, 14, bold=(is_positive or is_negative), align=PP_ALIGN.CENTER)
+
+    return slide
+
+def add_app_header_slide(prs, app_name, logo_path=None):
+    """創建應用程式分析的標題頁面，風格與總結分析頁面一致（圖示須已下載為本機檔案）"""
+    slide = prs.slides.add_slide(prs.slide_layouts[1])
+    shapes = slide.shapes
+    add_background(shapes, prs)
 
     # 設定通用主色調
     main_color = COLOR_INK  # 標題與 logo 邊框色
     logo_background_color = COLOR_CARD  # 白色背景
-    
-    # 嘗試下載和轉換圖片
-    logo_path = None
-    if app_logo_url:
-        try:
-            logo_path = download_and_convert_image(app_logo_url, app_name)
-        except Exception as e:
-            logger.error(f"Error downloading logo for app header slide: {str(e)}")
-    
+
     # 垂直置中的位置計算
     vertical_center = prs.slide_height / 2
     logo_height = Inches(1.8)
@@ -676,19 +764,6 @@ def add_app_header_slide(prs, app_name, app_logo_url):
     underline.fill.fore_color.rgb = COLOR_ACCENT
     underline.line.fill.background()
 
-    # 清理臨時文件
-    if logo_path and os.path.exists(logo_path):
-        try:
-            os.remove(logo_path)
-            original_path = os.path.join(os.path.dirname(logo_path), f"{app_name}_original")
-            if os.path.exists(original_path):
-                os.remove(original_path)
-            temp_dir = os.path.dirname(logo_path)
-            if os.path.exists(temp_dir):
-                os.rmdir(temp_dir)
-        except Exception as cleanup_error:
-            logger.warning(f"Error cleaning up temp files: {str(cleanup_error)}")
-    
     return slide
 
 def safe_get(data, *keys, default=None):
@@ -711,13 +786,21 @@ def add_app_analysis_slide(prs, app):
     """向簡報添加應用分析頁面。缺少的欄位會以「N/A」或「（無資料）」呈現，不會中斷整體生成。"""
     app_name = app.get('name') or '未知應用'
 
-    # 首先添加應用標題頁
-    add_app_header_slide(prs, app_name, app.get('logo', None))
+    # Logo 在這裡只下載一次，四張投影片（標題頁＋概述／UX／評論三個內容頁）共用同一份本機檔案，
+    # 避免每頁各自重新下載同一張圖造成不必要的網路請求。
+    logo_url = app.get('logo')
+    logo_path = download_and_convert_image(logo_url, app_name) if logo_url else None
+    try:
+        # 首先添加應用標題頁
+        add_app_header_slide(prs, app_name, logo_path)
 
-    # 然後添加標準內容頁面（KPI／圖表取代純文字條列，呼應顧問報告風格）
-    add_overview_slide(prs, app_name, app)
-    add_ux_analysis_slide(prs, app_name, app)
-    add_review_analysis_slide(prs, app_name, app)
+        # 然後添加標準內容頁面（KPI／圖表取代純文字條列，呼應顧問報告風格）
+        add_overview_slide(prs, app_name, app, logo_path)
+        add_ux_analysis_slide(prs, app_name, app, logo_path)
+        add_review_analysis_slide(prs, app_name, app, logo_path)
+    finally:
+        if logo_path and os.path.exists(logo_path):
+            cleanup_temp_image(logo_path, app_name)
 
 def generate_competitive_analysis_ppt(input_file: str, output_file: str):
     """Generate a competitive analysis PowerPoint presentation."""
@@ -758,6 +841,19 @@ def generate_competitive_analysis_ppt(input_file: str, output_file: str):
             logger.error(f"Error adding title slide: {str(e)}")
             raise RuntimeError(f"Failed to add title slide: {str(e)}")
 
+        # Add executive summary slide right after the cover, so the conclusion
+        # leads the report instead of trailing at the end (consulting-report convention).
+        try:
+            summary_data = data.get('summary')
+            if isinstance(summary_data, dict):
+                add_summary_slide(prs, summary_data)
+                logger.info("Added executive summary slide")
+            elif 'summary' in data:
+                logger.warning("'summary' field is not an object; skipping summary slide")
+        except Exception as e:
+            logger.error(f"Error adding summary slide: {str(e)}")
+            raise RuntimeError(f"Failed to add summary slide: {str(e)}")
+
         # Add content for each app. Each app is processed independently so that
         # a problem with one app's data doesn't discard the slides already
         # generated for the others.
@@ -772,14 +868,13 @@ def generate_competitive_analysis_ppt(input_file: str, output_file: str):
             except Exception as e:
                 logger.error(f"Error processing app '{app_name}', skipping this app: {str(e)}", exc_info=True)
 
-        # Add summary slide
+        # Add a side-by-side comparison matrix of all apps. This is supplementary,
+        # so a problem here shouldn't discard everything generated so far.
         try:
-            if 'summary' in data:
-                add_summary_slide(prs, data['summary'])
-                logger.info("Added summary slide")
+            add_comparison_matrix_slide(prs, data['apps'])
+            logger.info("Added comparison matrix slide")
         except Exception as e:
-            logger.error(f"Error adding summary slide: {str(e)}")
-            raise RuntimeError(f"Failed to add summary slide: {str(e)}")
+            logger.error(f"Error adding comparison matrix slide: {str(e)}", exc_info=True)
 
         # Add ending slide
         try:

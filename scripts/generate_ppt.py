@@ -25,11 +25,16 @@ warnings.filterwarnings("ignore", category=requests.packages.urllib3.exceptions.
 COLOR_BG = RGBColor(0xF1, 0xF4, 0xF3)        # 頁面底色：淺薄荷灰
 COLOR_CARD = RGBColor(0xFF, 0xFF, 0xFF)      # 卡片/內容底色：白
 COLOR_BORDER = RGBColor(0xD9, 0xDF, 0xDD)    # 邊框：灰綠
-COLOR_INK = RGBColor(0x14, 0x1C, 0x1A)       # 主要文字/標題：墨黑綠
+COLOR_INK = RGBColor(0x14, 0x1C, 0x1A)       # 主要文字/標題：墨黑綠，同時作為分隔頁的深色底
 COLOR_INK_SOFT = RGBColor(0x46, 0x52, 0x4E)  # 次要文字：淺墨色
 COLOR_ACCENT = RGBColor(0xFF, 0xDE, 0x59)    # 強調色：螢光筆黃
+COLOR_ACCENT_TINT = RGBColor(0xFD, 0xF6, 0xDC)  # 強調色淺底：取代色條的淺黃色塊
 COLOR_POSITIVE = RGBColor(0x1F, 0x5B, 0x94)  # 正面：藍
 COLOR_NEGATIVE = RGBColor(0xB0, 0x38, 0x24)  # 負面：磚紅
+COLOR_LIGHT_TEXT = RGBColor(0xFF, 0xFF, 0xFF)       # 深色底上的主要文字：白
+COLOR_LIGHT_TEXT_SOFT = RGBColor(0xB9, 0xC2, 0xBE)  # 深色底上的次要文字：淺灰綠
+
+ROUND_RADIUS = 0.05  # 卡片圓角比例，讓版面不要太方正生硬
 
 # ---------------------------------------------------------------------------
 # 版面輔助函式：顧問報告常見的標題列 / 卡片 / KPI 方塊 / 重點洞察 / 頁尾
@@ -44,41 +49,79 @@ def add_background(shapes, prs):
     background.line.fill.background()
     return background
 
-def add_card(shapes, left, top, width, height):
-    """白色卡片 + 灰綠邊框，呼應網站的卡片風格，無陰影"""
-    card = shapes.add_shape(MSO_SHAPE.RECTANGLE, left, top, width, height)
+def add_dark_background(shapes, prs):
+    """深色底，用於標題／每個 App 的分隔頁／結尾頁，跟其餘淺色內容頁形成明暗對比的「三明治」節奏。"""
+    background = shapes.add_shape(
+        MSO_SHAPE.RECTANGLE, 0, 0, prs.slide_width, prs.slide_height
+    )
+    background.fill.solid()
+    background.fill.fore_color.rgb = COLOR_INK
+    background.line.fill.background()
+    return background
+
+def add_card(shapes, left, top, width, height, fill=COLOR_CARD):
+    """圓角卡片 + 灰綠邊框，呼應網站的卡片風格，無陰影。圓角取代純直角，降低生硬感。"""
+    card = shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, left, top, width, height)
+    card.adjustments[0] = ROUND_RADIUS
     card.fill.solid()
-    card.fill.fore_color.rgb = COLOR_CARD
+    card.fill.fore_color.rgb = fill
     card.line.color.rgb = COLOR_BORDER
     card.line.width = Pt(1)
     card.shadow.inherit = False
     return card
 
-def add_title_with_accent(shapes, text, left, top, width, height, font_size=Pt(36)):
-    """標題文字 + 底下的螢光筆黃強調底線。回傳底線底部的 y 座標，方便後續元素定位。"""
-    title_box = shapes.add_textbox(left, top, width, height)
-    title_para = title_box.text_frame.add_paragraph()
-    title_para.text = text
-    title_para.font.size = font_size
-    title_para.font.bold = True
-    title_para.font.color.rgb = COLOR_INK
+def kicker_chip_width(text):
+    return Inches(0.3) + Inches(0.1) * len(text)
 
-    rule_top = top + Inches(0.85)
-    accent_rule = shapes.add_shape(MSO_SHAPE.RECTANGLE, left, rule_top, Inches(1.5), Inches(0.06))
-    accent_rule.fill.solid()
-    accent_rule.fill.fore_color.rgb = COLOR_ACCENT
-    accent_rule.line.fill.background()
-    return rule_top + Inches(0.06)
+def add_kicker_chip(shapes, text, left, top):
+    """標籤膠囊（kicker/eyebrow label），取代標題底線／色條，作為貫穿全簡報一致的版面強調元素。"""
+    height = Inches(0.34)
+    width = kicker_chip_width(text)
+    chip = shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, left, top, width, height)
+    chip.adjustments[0] = 0.5
+    chip.fill.solid()
+    chip.fill.fore_color.rgb = COLOR_ACCENT
+    chip.line.fill.background()
+    chip.shadow.inherit = False
+    tf = chip.text_frame
+    tf.margin_left = tf.margin_right = Inches(0.05)
+    tf.margin_top = tf.margin_bottom = 0
+    tf.vertical_anchor = MSO_ANCHOR.MIDDLE
+    p = tf.paragraphs[0]
+    p.text = text
+    p.font.size = Pt(11)
+    p.font.bold = True
+    p.font.color.rgb = COLOR_INK
+    p.alignment = PP_ALIGN.CENTER
+    return height
+
+def add_slide_heading(shapes, kicker, title, left, top, width, font_size=Pt(32)):
+    """內容頁標題區塊：小標籤膠囊 + 主標題，取代原本的底線強調。回傳內容區域可開始的 y 座標。"""
+    chip_h = add_kicker_chip(shapes, kicker, left, top)
+    title_top = top + chip_h + Inches(0.12)
+    title_box = shapes.add_textbox(left, title_top, width, Inches(0.7))
+    p = title_box.text_frame.paragraphs[0]
+    p.text = title
+    p.font.size = font_size
+    p.font.bold = True
+    p.font.color.rgb = COLOR_INK
+    return title_top + Inches(0.65)
 
 def add_top_right_icon(shapes, prs, logo_path):
-    """在投影片右上角放置已下載好的 App 圖示本機檔案。回傳是否成功加入（用於縮短標題寬度避免重疊）。"""
+    """在投影片右上角放置已下載好的 App 圖示本機檔案（白底圓角框），回傳是否成功加入（用於縮短標題寬度避免重疊）。"""
     if not (logo_path and os.path.exists(logo_path)):
         return False
     try:
+        frame_size = Inches(1.1)
+        frame_left = prs.slide_width - Inches(1.5) - Inches(0.2)
+        frame_top = Inches(0.45)
+        add_card(shapes, frame_left, frame_top, frame_size, frame_size)
+        icon_size = Inches(0.8)
         shapes.add_picture(
             logo_path,
-            prs.slide_width - Inches(1.5), Inches(0.5),
-            height=Inches(1)
+            frame_left + (frame_size - icon_size) / 2,
+            frame_top + (frame_size - icon_size) / 2,
+            height=icon_size
         )
         return True
     except Exception as e:
@@ -109,19 +152,14 @@ def fit_bullet_font_size(sections, box_width_in, box_height_in, default_size=14,
     return min_size
 
 def add_insight_banner(shapes, left, top, width, text):
-    """重點洞察：淺色底 + 左側螢光筆黃色塊，呼應顧問報告常見的『結論先行』手法。"""
+    """重點洞察：淺黃色塊底色（取代色條），呼應顧問報告常見的『結論先行』手法。"""
     height = Inches(0.9)
-    banner = shapes.add_shape(MSO_SHAPE.RECTANGLE, left, top, width, height)
+    banner = shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, left, top, width, height)
+    banner.adjustments[0] = ROUND_RADIUS
     banner.fill.solid()
-    banner.fill.fore_color.rgb = COLOR_CARD
-    banner.line.color.rgb = COLOR_BORDER
-    banner.line.width = Pt(1)
+    banner.fill.fore_color.rgb = COLOR_ACCENT_TINT
+    banner.line.fill.background()
     banner.shadow.inherit = False
-
-    bar = shapes.add_shape(MSO_SHAPE.RECTANGLE, left, top, Inches(0.08), height)
-    bar.fill.solid()
-    bar.fill.fore_color.rgb = COLOR_ACCENT
-    bar.line.fill.background()
 
     tf = shapes.add_textbox(left + Inches(0.3), top, width - Inches(0.6), height).text_frame
     tf.word_wrap = True
@@ -188,46 +226,26 @@ def set_slide_size_to_16x9(prs):
     prs.slide_height = Inches(9)
 
 def add_title_slide(prs, title, subtitle):
+    """封面頁：深色底，呼應結尾頁與每個 App 分隔頁，跟淺色內容頁形成明暗對比的節奏。"""
     slide = prs.slides.add_slide(prs.slide_layouts[0])
     shapes = slide.shapes
+    add_dark_background(shapes, prs)
 
-    # Add background shape
-    background = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE, 0, 0, prs.slide_width, prs.slide_height
-    )
-    background.fill.solid()
-    background.fill.fore_color.rgb = COLOR_BG
-    background.line.fill.background()
+    add_kicker_chip(shapes, "COMPETITIVE ANALYSIS", Inches(2), Inches(2.5))
 
-    # Add title
-    title_box = shapes.add_textbox(
-        Inches(2), Inches(3), Inches(12), Inches(1.5)
-    )
-    title_frame = title_box.text_frame
-    title_para = title_frame.add_paragraph()
+    title_box = shapes.add_textbox(Inches(2), Inches(3), Inches(12), Inches(1.5))
+    title_para = title_box.text_frame.paragraphs[0]
     title_para.text = title
     title_para.font.size = Pt(54)
     title_para.font.bold = True
-    title_para.font.color.rgb = COLOR_INK
+    title_para.font.color.rgb = COLOR_LIGHT_TEXT
     title_para.alignment = PP_ALIGN.LEFT
 
-    # Highlighter-yellow accent rule under the title (echoes the site's active-tab underline)
-    accent_rule = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE, Inches(2), Inches(4.4), Inches(3), Inches(0.08)
-    )
-    accent_rule.fill.solid()
-    accent_rule.fill.fore_color.rgb = COLOR_ACCENT
-    accent_rule.line.fill.background()
-
-    # Add subtitle (date)
-    subtitle_box = shapes.add_textbox(
-        Inches(2), Inches(4.5), Inches(12), Inches(1)
-    )
-    subtitle_frame = subtitle_box.text_frame
-    subtitle_para = subtitle_frame.add_paragraph()
+    subtitle_box = shapes.add_textbox(Inches(2), Inches(4.1), Inches(12), Inches(1))
+    subtitle_para = subtitle_box.text_frame.paragraphs[0]
     subtitle_para.text = subtitle
-    subtitle_para.font.size = Pt(32)
-    subtitle_para.font.color.rgb = COLOR_INK_SOFT
+    subtitle_para.font.size = Pt(28)
+    subtitle_para.font.color.rgb = COLOR_LIGHT_TEXT_SOFT
     subtitle_para.alignment = PP_ALIGN.LEFT
 
 def download_and_convert_image(url, app_name):
@@ -297,7 +315,7 @@ def add_overview_slide(prs, app_name, app, logo_path=None):
 
     has_icon = add_top_right_icon(shapes, prs, logo_path)
     title_width = Inches(11) if has_icon else Inches(13)
-    content_bottom = add_title_with_accent(shapes, f"{app_name} - 概述", Inches(1), Inches(0.5), title_width, Inches(1))
+    content_bottom = add_slide_heading(shapes, "APP OVERVIEW", f"{app_name} － 概述", Inches(1), Inches(0.5), title_width)
 
     total_width = Inches(14)
     gap = Inches(0.3)
@@ -345,7 +363,7 @@ def add_ux_analysis_slide(prs, app_name, app, logo_path=None):
 
     has_icon = add_top_right_icon(shapes, prs, logo_path)
     title_width = Inches(11) if has_icon else Inches(13)
-    content_bottom = add_title_with_accent(shapes, f"{app_name} - 用戶體驗分析", Inches(1), Inches(0.5), title_width, Inches(1))
+    content_bottom = add_slide_heading(shapes, "UX ANALYSIS", f"{app_name} － 用戶體驗分析", Inches(1), Inches(0.5), title_width)
 
     banner_top = content_bottom + Inches(0.25)
     summary = safe_get(app, 'uxAnalysis', 'summary')
@@ -416,7 +434,7 @@ def add_review_analysis_slide(prs, app_name, app, logo_path=None):
 
     has_icon = add_top_right_icon(shapes, prs, logo_path)
     title_width = Inches(11) if has_icon else Inches(13)
-    content_bottom = add_title_with_accent(shapes, f"{app_name} - 評論分析", Inches(1), Inches(0.5), title_width, Inches(1))
+    content_bottom = add_slide_heading(shapes, "REVIEW ANALYSIS", f"{app_name} － 評論分析", Inches(1), Inches(0.5), title_width)
 
     banner_top = content_bottom + Inches(0.25)
     summary = safe_get(app, 'reviews', 'analysis', 'summary')
@@ -481,76 +499,62 @@ def add_review_analysis_slide(prs, app_name, app, logo_path=None):
     return slide
 
 def add_ending_slide(prs):
+    """結尾頁：與封面頁呼應的深色底，形成整份簡報明暗交替的節奏。"""
     slide = prs.slides.add_slide(prs.slide_layouts[0])
     shapes = slide.shapes
-    
-    # Add background shape
-    background = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE, 0, 0, prs.slide_width, prs.slide_height
-    )
-    background.fill.solid()
-    background.fill.fore_color.rgb = COLOR_BG
-    background.line.fill.background()
+    add_dark_background(shapes, prs)
 
-    # Add title
-    title_box = shapes.add_textbox(
-        Inches(2), Inches(3), Inches(12), Inches(1.5)
-    )
-    title_frame = title_box.text_frame
-    title_para = title_frame.add_paragraph()
+    add_kicker_chip(shapes, "THANK YOU", Inches(2), Inches(2.5))
+
+    title_box = shapes.add_textbox(Inches(2), Inches(3), Inches(12), Inches(1.5))
+    title_para = title_box.text_frame.paragraphs[0]
     title_para.text = "謝謝聆聽"
     title_para.font.size = Pt(54)
     title_para.font.bold = True
-    title_para.font.color.rgb = COLOR_INK
+    title_para.font.color.rgb = COLOR_LIGHT_TEXT
     title_para.alignment = PP_ALIGN.LEFT
 
-    # Highlighter-yellow accent rule under the title
-    accent_rule = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE, Inches(2), Inches(4.4), Inches(3), Inches(0.08)
-    )
-    accent_rule.fill.solid()
-    accent_rule.fill.fore_color.rgb = COLOR_ACCENT
-    accent_rule.line.fill.background()
-
-    # Add subtitle
-    subtitle_box = shapes.add_textbox(
-        Inches(2), Inches(4.5), Inches(12), Inches(1)
-    )
-    subtitle_frame = subtitle_box.text_frame
-    subtitle_para = subtitle_frame.add_paragraph()
+    subtitle_box = shapes.add_textbox(Inches(2), Inches(4.1), Inches(12), Inches(1))
+    subtitle_para = subtitle_box.text_frame.paragraphs[0]
     subtitle_para.text = "如有任何問題，歡迎提出討論"
-    subtitle_para.font.size = Pt(32)
-    subtitle_para.font.color.rgb = COLOR_INK_SOFT
+    subtitle_para.font.size = Pt(28)
+    subtitle_para.font.color.rgb = COLOR_LIGHT_TEXT_SOFT
     subtitle_para.alignment = PP_ALIGN.LEFT
+
+def add_numbered_badge(shapes, number, left, top, size=Inches(0.5)):
+    """圓形編號徽章（icon-in-circle），取代底線強調，用在執行摘要的三個欄位標題上。"""
+    badge = shapes.add_shape(MSO_SHAPE.OVAL, left, top, size, size)
+    badge.fill.solid()
+    badge.fill.fore_color.rgb = COLOR_ACCENT
+    badge.line.fill.background()
+    badge.shadow.inherit = False
+    tf = badge.text_frame
+    tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = 0
+    tf.vertical_anchor = MSO_ANCHOR.MIDDLE
+    p = tf.paragraphs[0]
+    p.text = str(number)
+    p.font.size = Pt(20)
+    p.font.bold = True
+    p.font.color.rgb = COLOR_INK
+    p.alignment = PP_ALIGN.CENTER
+    return badge
 
 def add_summary_slide(prs, summary_data):
     """執行摘要頁：移到簡報最前面（標題頁之後），呼應顧問報告「結論先行」的慣例。"""
     slide = prs.slides.add_slide(prs.slide_layouts[1])
     shapes = slide.shapes
     add_background(shapes, prs)
-
-    # 添加標題
-    title_box = shapes.add_textbox(
-        Inches(1), Inches(0.5),
-        Inches(14), Inches(1)
-    )
-    title_frame = title_box.text_frame
-    title_para = title_frame.add_paragraph()
-    title_para.text = "執行摘要"
-    title_para.font.size = Pt(40)
-    title_para.font.bold = True
-    title_para.font.color.rgb = COLOR_INK
-    title_para.alignment = PP_ALIGN.CENTER
+    add_slide_heading(shapes, "EXECUTIVE SUMMARY", "執行摘要", Inches(1), Inches(0.5), Inches(14))
 
     # 三個方框的佈局
     column_width = Inches(4.5)
-    column_height = Inches(5.5)
+    column_height = Inches(5.3)
     gap = Inches(0.7)
 
     # 計算三個方框的起始位置，確保居中
     total_width = column_width * 3 + gap * 2
     start_left = (prs.slide_width - total_width) / 2
-    top = Inches(2.2)  # 位於標題下方
+    top = Inches(2.3)  # 位於標題下方
 
     columns = [
         (start_left, "關鍵數據", summary_data.get('dataSupport') or []),
@@ -558,46 +562,36 @@ def add_summary_slide(prs, summary_data):
         (start_left + 2 * (column_width + gap), "具體建議", summary_data.get('recommendations') or []),
     ]
 
-    for col_left, col_title, col_items in columns:
-        # 1. 白色卡片 + 灰綠邊框，呼應網站的卡片風格
-        box = shapes.add_shape(
-            MSO_SHAPE.RECTANGLE, col_left, top, column_width, column_height
-        )
-        box.fill.solid()
-        box.fill.fore_color.rgb = COLOR_CARD
-        box.line.color.rgb = COLOR_BORDER
-        box.line.width = Pt(1)
-        box.shadow.inherit = False
+    for i, (col_left, col_title, col_items) in enumerate(columns, start=1):
+        add_card(shapes, col_left, top, column_width, column_height)
 
-        # 2. 標題
+        # 編號徽章 + 標題並排（icon + text row），取代置中標題＋底線
+        badge_size = Inches(0.5)
+        badge_left = col_left + Inches(0.3)
+        badge_top = top + Inches(0.3)
+        add_numbered_badge(shapes, i, badge_left, badge_top, badge_size)
+
         title_box = shapes.add_textbox(
-            col_left, top + Inches(0.4), column_width, Inches(0.6)
+            badge_left + badge_size + Inches(0.15), badge_top,
+            column_width - badge_size - Inches(0.6), badge_size
         )
-        title_para = title_box.text_frame.add_paragraph()
+        title_tf = title_box.text_frame
+        title_tf.vertical_anchor = MSO_ANCHOR.MIDDLE
+        title_para = title_tf.paragraphs[0]
         title_para.text = col_title
-        title_para.font.size = Pt(24)
+        title_para.font.size = Pt(20)
         title_para.font.bold = True
         title_para.font.color.rgb = COLOR_INK
-        title_para.alignment = PP_ALIGN.CENTER
 
-        # 強調色底線，呼應網站的螢光筆黃強調色
-        underline = shapes.add_shape(
-            MSO_SHAPE.RECTANGLE,
-            col_left + column_width / 2 - Inches(0.5), top + Inches(1.15),
-            Inches(1), Inches(0.06)
-        )
-        underline.fill.solid()
-        underline.fill.fore_color.rgb = COLOR_ACCENT
-        underline.line.fill.background()
-
-        # 3. 內容
+        # 內容
+        content_top = badge_top + badge_size + Inches(0.2)
         content_box = shapes.add_textbox(
-            col_left + Inches(0.3), top + Inches(1.3),
-            column_width - Inches(0.6), column_height - Inches(1.5)
+            col_left + Inches(0.3), content_top,
+            column_width - Inches(0.6), top + column_height - content_top - Inches(0.2)
         )
         content_box.text_frame.word_wrap = True
-        for item in col_items:
-            p = content_box.text_frame.add_paragraph()
+        for j, item in enumerate(col_items):
+            p = content_box.text_frame.paragraphs[0] if j == 0 else content_box.text_frame.add_paragraph()
             p.text = f"• {item}"
             p.font.size = Pt(16)
             p.font.color.rgb = COLOR_INK_SOFT
@@ -621,7 +615,7 @@ def add_comparison_matrix_slide(prs, apps):
     slide = prs.slides.add_slide(prs.slide_layouts[1])
     shapes = slide.shapes
     add_background(shapes, prs)
-    add_title_with_accent(shapes, "競品比較矩陣", Inches(1), Inches(0.5), Inches(13), Inches(1))
+    add_slide_heading(shapes, "COMPETITIVE MATRIX", "競品比較矩陣", Inches(1), Inches(0.5), Inches(13))
 
     criteria = [
         ("iOS 評分", lambda a: safe_get(a, 'ratings', 'ios'), lambda v: f"{v} ⭐"),
@@ -684,85 +678,57 @@ def add_comparison_matrix_slide(prs, apps):
 
     return slide
 
-def add_app_header_slide(prs, app_name, logo_path=None):
-    """創建應用程式分析的標題頁面，風格與總結分析頁面一致（圖示須已下載為本機檔案）"""
+def add_app_header_slide(prs, app_name, logo_path=None, app_index=None, app_total=None):
+    """每個 App 的分隔頁：深色底，與封面／結尾頁呼應，形成明暗交替的節奏（圖示須已下載為本機檔案）"""
     slide = prs.slides.add_slide(prs.slide_layouts[1])
     shapes = slide.shapes
-    add_background(shapes, prs)
+    add_dark_background(shapes, prs)
 
-    # 設定通用主色調
-    main_color = COLOR_INK  # 標題與 logo 邊框色
-    logo_background_color = COLOR_CARD  # 白色背景
+    kicker_text = f"APP {app_index:02d} / {app_total:02d}" if app_index and app_total else "APP ANALYSIS"
 
-    # 垂直置中的位置計算
+    # 垂直置中的位置計算：logo（可選）→ 標籤膠囊 → 標題
     vertical_center = prs.slide_height / 2
-    logo_height = Inches(1.8)
+    logo_size = Inches(1.6)
+    kicker_height = Inches(0.34)
     title_height = Inches(1.0)
-    total_height = logo_height + Inches(0.5) + title_height  # logo + 間距 + 標題
-    
-    start_y = vertical_center - (total_height / 2)  # 從這個位置開始放置元素
-    
-    # 如果有Logo，放置在標題上方並垂直置中
-    if logo_path and os.path.exists(logo_path):
-        # 為Logo創建背景框（矩形，與網站的卡片風格一致），水平置中
-        logo_width = Inches(1.8)
-        logo_left = (prs.slide_width - logo_width) / 2
+    gap_logo_kicker = Inches(0.35)
+    gap_kicker_title = Inches(0.2)
 
-        logo_box = shapes.add_shape(
-            MSO_SHAPE.RECTANGLE,
-            logo_left, start_y,  # 水平置中，垂直位於計算的起始位置
-            logo_width, logo_height  # 寬度和高度
-        )
-        logo_box.fill.solid()
-        logo_box.fill.fore_color.rgb = logo_background_color
-        logo_box.line.color.rgb = COLOR_BORDER
-        logo_box.line.width = Pt(1)
-        logo_box.shadow.inherit = False
-        
-        # 添加應用標誌，在框內置中
-        icon_width = Inches(1.4)
-        icon_left = logo_left + (logo_width - icon_width) / 2
-        icon_top = start_y + (logo_height - icon_width) / 2
-        
-        icon = shapes.add_picture(
+    has_logo = bool(logo_path and os.path.exists(logo_path))
+    total_height = kicker_height + gap_kicker_title + title_height
+    if has_logo:
+        total_height += logo_size + gap_logo_kicker
+    start_y = vertical_center - (total_height / 2)
+
+    if has_logo:
+        logo_left = (prs.slide_width - logo_size) / 2
+        add_card(shapes, logo_left, start_y, logo_size, logo_size)
+        icon_size = Inches(1.15)
+        shapes.add_picture(
             logo_path,
-            icon_left, icon_top,  # 在框內水平和垂直置中
-            width=icon_width  # 寬度
+            logo_left + (logo_size - icon_size) / 2,
+            start_y + (logo_size - icon_size) / 2,
+            width=icon_size
         )
-        
-        # 標題的位置向下移動到Logo下方
-        title_top = start_y + logo_height + Inches(0.5)
+        kicker_top = start_y + logo_size + gap_logo_kicker
     else:
-        # 如果沒有Logo，標題直接垂直置中
-        title_top = vertical_center - (title_height / 2)
-    
-    # 添加應用名稱標題 - 水平置中
+        kicker_top = start_y
+
+    kicker_left = (prs.slide_width - kicker_chip_width(kicker_text)) / 2
+    add_kicker_chip(shapes, kicker_text, kicker_left, kicker_top)
+
+    title_top = kicker_top + kicker_height + gap_kicker_title
     title_width = Inches(10)
     title_left = (prs.slide_width - title_width) / 2
-    
-    title_box = shapes.add_textbox(
-        title_left, title_top,
-        title_width, title_height
-    )
-    title_frame = title_box.text_frame
-    title_para = title_frame.add_paragraph()
-    
-    # 直接使用 app_name
+    title_box = shapes.add_textbox(title_left, title_top, title_width, title_height)
+    title_para = title_box.text_frame.paragraphs[0]
     title_para.text = f"{app_name} 應用程式分析"
     title_para.font.size = Pt(40)
     title_para.font.bold = True
-    title_para.font.color.rgb = main_color
-    title_para.alignment = PP_ALIGN.CENTER  # 水平置中對齊
+    title_para.font.color.rgb = COLOR_LIGHT_TEXT
+    title_para.alignment = PP_ALIGN.CENTER
 
-    # 強調色底線，呼應網站的螢光筆黃強調色
-    underline = shapes.add_shape(
-        MSO_SHAPE.RECTANGLE,
-        prs.slide_width / 2 - Inches(0.75), title_top + title_height + Inches(0.05),
-        Inches(1.5), Inches(0.06)
-    )
-    underline.fill.solid()
-    underline.fill.fore_color.rgb = COLOR_ACCENT
-    underline.line.fill.background()
+    return slide
 
     return slide
 
@@ -782,7 +748,7 @@ def format_rating(value):
 def format_list(value):
     return value if isinstance(value, list) and value else ["（無資料）"]
 
-def add_app_analysis_slide(prs, app):
+def add_app_analysis_slide(prs, app, app_index=None, app_total=None):
     """向簡報添加應用分析頁面。缺少的欄位會以「N/A」或「（無資料）」呈現，不會中斷整體生成。"""
     app_name = app.get('name') or '未知應用'
 
@@ -792,7 +758,7 @@ def add_app_analysis_slide(prs, app):
     logo_path = download_and_convert_image(logo_url, app_name) if logo_url else None
     try:
         # 首先添加應用標題頁
-        add_app_header_slide(prs, app_name, logo_path)
+        add_app_header_slide(prs, app_name, logo_path, app_index, app_total)
 
         # 然後添加標準內容頁面（KPI／圖表取代純文字條列，呼應顧問報告風格）
         add_overview_slide(prs, app_name, app, logo_path)
@@ -857,14 +823,17 @@ def generate_competitive_analysis_ppt(input_file: str, output_file: str):
         # Add content for each app. Each app is processed independently so that
         # a problem with one app's data doesn't discard the slides already
         # generated for the others.
+        valid_app_total = sum(1 for app in data['apps'] if isinstance(app, dict))
+        valid_app_index = 0
         for app in data['apps']:
             if not isinstance(app, dict):
                 logger.warning(f"Skipping invalid app entry (not an object): {app!r}")
                 continue
+            valid_app_index += 1
             app_name = app.get('name', 'Unknown')
             logger.info(f"Processing app: {app_name}")
             try:
-                add_app_analysis_slide(prs, app)
+                add_app_analysis_slide(prs, app, valid_app_index, valid_app_total)
             except Exception as e:
                 logger.error(f"Error processing app '{app_name}', skipping this app: {str(e)}", exc_info=True)
 

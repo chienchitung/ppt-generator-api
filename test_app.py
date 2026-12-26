@@ -3,6 +3,8 @@ from fastapi.testclient import TestClient
 from app import app
 import json
 import os
+from pptx import Presentation
+from scripts.generate_ppt import generate_competitive_analysis_ppt, truncate_title
 
 client = TestClient(app)
 
@@ -80,4 +82,33 @@ def test_generate_ppt_valid_json():
 def test_download_nonexistent_file():
     response = client.get("/download/nonexistent.pptx")
     assert response.status_code == 404
-    assert "File not found" in response.json()["detail"] 
+    assert "File not found" in response.json()["detail"]
+
+def test_generate_ppt_long_and_missing_data(tmp_path):
+    long_text = "使用者反覆提到這個狀況在版本更新之後更加明顯" * 8
+    data = {
+        "title": "競品分析報告",
+        "date": "2026-12-25",
+        "summary": None,
+        "apps": [
+            {"name": "沒有資料的應用"},
+            {
+                "name": "名稱很長的應用程式" * 5,
+                "uxScores": {"search": 80, "service": None},
+                "uxAnalysis": {"strengths": [long_text] * 6, "improvements": [long_text] * 6, "summary": long_text},
+            },
+        ],
+    }
+    source, output = tmp_path / "input.json", tmp_path / "output.pptx"
+    source.write_text(json.dumps(data), encoding="utf-8")
+    generate_competitive_analysis_ppt(str(source), str(output))
+
+    slides = Presentation(str(output)).slides
+    assert len(slides) == 11  # 封面、兩個應用各 4 頁（summary 為 None 故跳過）、競品比較矩陣、結尾
+    titles = [shape.text_frame.text for slide in slides for shape in slide.shapes if shape.has_text_frame]
+    # 極長的 App 名稱應被截斷並保留「用戶體驗分析」字樣，而不是整段溢出或把頁面類型吃掉
+    assert any(title.endswith("用戶體驗分析") and "…" in title for title in titles)
+
+    truncated = truncate_title("測試" * 30, "－ 概述", width_in=13, font_pt=32)
+    assert truncated.endswith("－ 概述")
+    assert "…" in truncated

@@ -95,6 +95,17 @@ def add_kicker_chip(shapes, text, left, top):
     p.alignment = PP_ALIGN.CENTER
     return height
 
+def truncate_title(prefix, suffix, width_in, font_pt):
+    """標題過長（例如極長的 App 名稱）時只截斷 prefix（App 名稱）並加上省略號，
+    保留 suffix（頁面類型，如「用戶體驗分析」）完整不被吃掉，避免換行撐破固定高度的
+    標題區域，同時讀者仍看得出這是哪一個段落。"""
+    chars_per_line = max(int(width_in * 72 / font_pt), 6)
+    full = f"{prefix} {suffix}"
+    if len(full) <= chars_per_line:
+        return full
+    keep = max(chars_per_line - len(suffix) - 2, 1)
+    return f"{prefix[:keep].rstrip()}… {suffix}"
+
 def add_slide_heading(shapes, kicker, title, left, top, width, font_size=Pt(32)):
     """內容頁標題區塊：小標籤膠囊 + 主標題，取代原本的底線強調。回傳內容區域可開始的 y 座標。"""
     chip_h = add_kicker_chip(shapes, kicker, left, top)
@@ -315,7 +326,7 @@ def add_overview_slide(prs, app_name, app, logo_path=None):
 
     has_icon = add_top_right_icon(shapes, prs, logo_path)
     title_width = Inches(11) if has_icon else Inches(13)
-    content_bottom = add_slide_heading(shapes, "APP OVERVIEW", f"{app_name} － 概述", Inches(1), Inches(0.5), title_width)
+    content_bottom = add_slide_heading(shapes, "APP OVERVIEW", truncate_title(app_name, "－ 概述", to_inches(title_width), 32), Inches(1), Inches(0.5), title_width)
 
     total_width = Inches(14)
     gap = Inches(0.3)
@@ -363,7 +374,7 @@ def add_ux_analysis_slide(prs, app_name, app, logo_path=None):
 
     has_icon = add_top_right_icon(shapes, prs, logo_path)
     title_width = Inches(11) if has_icon else Inches(13)
-    content_bottom = add_slide_heading(shapes, "UX ANALYSIS", f"{app_name} － 用戶體驗分析", Inches(1), Inches(0.5), title_width)
+    content_bottom = add_slide_heading(shapes, "UX ANALYSIS", truncate_title(app_name, "－ 用戶體驗分析", to_inches(title_width), 32), Inches(1), Inches(0.5), title_width)
 
     banner_top = content_bottom + Inches(0.25)
     summary = safe_get(app, 'uxAnalysis', 'summary')
@@ -434,7 +445,7 @@ def add_review_analysis_slide(prs, app_name, app, logo_path=None):
 
     has_icon = add_top_right_icon(shapes, prs, logo_path)
     title_width = Inches(11) if has_icon else Inches(13)
-    content_bottom = add_slide_heading(shapes, "REVIEW ANALYSIS", f"{app_name} － 評論分析", Inches(1), Inches(0.5), title_width)
+    content_bottom = add_slide_heading(shapes, "REVIEW ANALYSIS", truncate_title(app_name, "－ 評論分析", to_inches(title_width), 32), Inches(1), Inches(0.5), title_width)
 
     banner_top = content_bottom + Inches(0.25)
     summary = safe_get(app, 'reviews', 'analysis', 'summary')
@@ -722,7 +733,7 @@ def add_app_header_slide(prs, app_name, logo_path=None, app_index=None, app_tota
     title_left = (prs.slide_width - title_width) / 2
     title_box = shapes.add_textbox(title_left, title_top, title_width, title_height)
     title_para = title_box.text_frame.paragraphs[0]
-    title_para.text = f"{app_name} 應用程式分析"
+    title_para.text = truncate_title(app_name, "應用程式分析", to_inches(title_width), 40)
     title_para.font.size = Pt(40)
     title_para.font.bold = True
     title_para.font.color.rgb = COLOR_LIGHT_TEXT

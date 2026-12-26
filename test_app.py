@@ -110,10 +110,22 @@ def test_generate_ppt_long_and_missing_data(tmp_path):
     assert any("…：" in title and title.endswith("只有 80 分") for title in titles)
 
 
-def test_missing_rating_is_labelled(tmp_path):
-    data = {"title": "t", "date": "d", "apps": [{"name": "A", "ratings": {"ios": "", "android": "4.4"}}]}
+def test_positioning_priorities_and_sources(tmp_path):
+    app = {
+        "name": "A", "ratings": {"ios": "", "android": "4.4"},
+        "profile": {"purpose": "線上購物", "audience": "", "features": ["免運", "直播"], "installs": "1,000 萬以上"},
+        "source": {"from": "2026-11-06", "to": "2026-12-25", "ios": None, "android": 150},
+        "uxAnalysis": {"priorities": [{"title": "修好登入", "step": "加上 Email 驗證", "quote": "登不進去"}]},
+    }
+    data = {"title": "t", "date": "d", "apps": [app], "sourceNotes": ["說明"]}
     source, output = tmp_path / "input.json", tmp_path / "output.pptx"
     source.write_text(json.dumps(data), encoding="utf-8")
     generate_competitive_analysis_ppt(str(source), str(output))
-    words = [shape.text_frame.text for slide in Presentation(str(output)).slides for shape in slide.shapes if shape.has_text_frame]
-    assert "沒有資料" in words and "4.4" in words
+    slides = {slide.shapes.title.text_frame.text: slide for slide in Presentation(str(output)).slides}
+    cells = lambda title: [cell.text for shape in slides[title].shapes if shape.has_table for cell in shape.table.iter_cells()]
+    assert "免運、直播" in cells("產品定位") and "目標客群" not in cells("產品定位")
+    assert "未列入" in cells("資料來源") and "150 則" in cells("資料來源")
+    words = [shape.text_frame.text for slide in slides.values() for shape in slide.shapes if shape.has_text_frame]
+    assert "加上 Email 驗證" in words and "「登不進去」" in words
+    # 沒有上架的商店不顯示評分
+    assert "Google Play" in words and "App Store" not in words

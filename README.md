@@ -179,6 +179,12 @@ else:
   - `features`: 功能特點
   - `uxScores`: 用戶體驗評分
   - `uxAnalysis`: 用戶體驗分析
+    - `priorities`（選填）: 優先改善，每項為 `{"title", "step", "quote"}`；沒有時改列 `improvements`
+  - `profile`（選填）: 產品定位，`{"purpose", "audience", "features", "developer", "installs", "released"}`
+  - `source`（選填）: 資料來源，`{"from", "to", "ios", "android"}`；`ios`／`android` 為評論則數，`null` 代表沒有上架
+- `sourceNotes`（選填）: 「資料來源」頁下方的說明文字列表
+
+選填的資料缺少時，對應的頁面或項目會直接省略。
 
 ## 開發指南
 

@@ -4,7 +4,7 @@ from app import app
 import json
 import os
 from pptx import Presentation
-from scripts.generate_ppt import blocks_height, fit_blocks, generate_competitive_analysis_ppt
+from scripts.generate_ppt import generate_competitive_analysis_ppt, truncate_title
 
 client = TestClient(app)
 
@@ -104,10 +104,11 @@ def test_generate_ppt_long_and_missing_data(tmp_path):
     generate_competitive_analysis_ppt(str(source), str(output))
 
     slides = Presentation(str(output)).slides
-    assert len(slides) == 11  # 封面、兩個應用各 4 頁、總結、結尾
+    assert len(slides) == 11  # 封面、兩個應用各 4 頁（summary 為 None 故跳過）、競品比較矩陣、結尾
     titles = [shape.text_frame.text for slide in slides for shape in slide.shapes if shape.has_text_frame]
-    assert any(title.endswith("… - 用戶體驗分析") for title in titles)
+    # 極長的 App 名稱應被截斷並保留「用戶體驗分析」字樣，而不是整段溢出或把頁面類型吃掉
+    assert any(title.endswith("用戶體驗分析") and "…" in title for title in titles)
 
-    for style_max in (12, 20):
-        blocks, size = fit_blocks([("bullet", long_text)] * 12, 6.0, 5.4, style_max)
-        assert blocks_height(blocks, size, 6.0) <= 5.4
+    truncated = truncate_title("測試" * 30, "－ 概述", width_in=13, font_pt=32)
+    assert truncated.endswith("－ 概述")
+    assert "…" in truncated

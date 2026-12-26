@@ -85,6 +85,12 @@ def read_app(raw):
         "praise": texts(analysis.get("advantages"), 3),
         "complaints": texts(analysis.get("improvements"), 5),
         "todo": texts(ux.get("improvements"), 3),
+        "priorities": [
+            {key: str(item.get(key) or "").strip().rstrip("。") for key in ("title", "step", "quote")}
+            for item in ux.get("priorities") or [] if isinstance(item, dict) and item.get("title")
+        ][:3],
+        "profile": mapping(raw.get("profile")),
+        "source": mapping(raw.get("source")),
     }
 
 
@@ -384,6 +390,94 @@ def add_overview(prs, layout, apps, summary):
         write(slide, detail or name, 8.4, top + 0.32, 4.33, step - 0.42, 14, SOFT, lines=3 if step > 1.2 else 2)
 
 
+def fill_cell(table, row, column, text, size, color=INK, fill=WHITE, bold=False, align=PP_ALIGN.LEFT, edge="FFFFFF"):
+    cell = table.cell(row, column)
+    cell.fill.solid()
+    cell.fill.fore_color.rgb = fill
+    cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+    paragraph = cell.text_frame.paragraphs[0]
+    paragraph.alignment = align
+    run = paragraph.add_run()
+    run.text = text
+    style(run, size, color, bold)
+    properties = cell._tc.get_or_add_tcPr()
+    for position, side in enumerate(("a:lnL", "a:lnR", "a:lnT", "a:lnB")):
+        line = properties.makeelement(qn(side), {"w": "19050" if edge == "FFFFFF" else "9525"})
+        # 內容表格只畫橫線，分數表用白線把色塊分開
+        if edge != "FFFFFF" and (side in ("a:lnL", "a:lnR") or (side == "a:lnT" and row == 0)):
+            line.append(line.makeelement(qn("a:noFill"), {}))
+        else:
+            solid = line.makeelement(qn("a:solidFill"), {})
+            solid.append(solid.makeelement(qn("a:srgbClr"), {"val": edge}))
+            line.append(solid)
+        properties.insert(position, line)
+
+
+def add_table(slide, rows, widths, top, heights):
+    table = slide.shapes.add_table(rows, len(widths), Inches(MARGIN), Inches(top), Inches(sum(widths)), Inches(sum(heights))).table
+    table._tbl.tblPr.find(qn("a:tableStyleId")).text = "{2D5ABB26-0587-4C30-8999-92F81FD0307C}"  # 無樣式
+    for index, width in enumerate(widths):
+        table.columns[index].width = Inches(width)
+    for index, height in enumerate(heights):
+        table.rows[index].height = Inches(height)
+    return table
+
+
+def add_positioning(prs, layout, apps):
+    """每個 App 提供什麼、給誰用。整列都沒有資料就不顯示。"""
+    def value(app, key):
+        found = app["profile"].get(key)
+        return "、".join(texts(found, 4)) if found else ""
+
+    fields = (("purpose", "用途"), ("audience", "目標客群"), ("features", "主打功能"),
+              ("developer", "開發商"), ("installs", "Google Play 下載量"), ("released", "上架時間"))
+    rows = [(label, [value(app, key) for app in apps]) for key, label in fields]
+    rows = [row for row in rows if any(row[1])]
+    if not any(value(app, key) for app in apps for key in ("purpose", "installs")):
+        return
+    slide = new_slide(prs, layout, "產品定位")
+    size = 16 if len(apps) <= 3 else 12
+    widths = [2.1] + [(WIDTH - 2.1) / len(apps)] * len(apps)
+    inner = widths[1] - 0.2
+
+    def lines(text):
+        return max(1, min(4, -(-text_width(text) // (inner * 72 / size * 0.92))))
+
+    heights = [0.55] + [max(lines(text) for text in values) * size * 1.25 / 72 + 0.28 for _, values in rows]
+    spare = 5.2 - sum(heights)
+    if spare > 0:
+        heights = [heights[0]] + [height + min(0.35, spare / len(rows)) for height in heights[1:]]
+    table = add_table(slide, len(rows) + 1, widths, 1.5, heights)
+    fill_cell(table, 0, 0, "", 14, edge=str(LINE))
+    for column, app in enumerate(apps, 1):
+        fill_cell(table, 0, column, fit(app["name"], inner, size + 2), size + 2, bold=True, edge=str(LINE))
+    for index, (label, values) in enumerate(rows, 1):
+        fill_cell(table, index, 0, label, 14, SOFT, edge=str(LINE))
+        for column, text in enumerate(values, 1):
+            fill_cell(table, index, column, fit(text, inner, size, 4) or NO_DATA, size, INK if text else SOFT, edge=str(LINE))
+
+
+def add_sources(prs, layout, apps, notes):
+    """評論期間、則數與計算方式，讓讀者判斷結論能用到什麼程度。"""
+    rows = [app for app in apps if app["source"].get("from")]
+    if not rows:
+        return
+    slide = new_slide(prs, layout, "資料來源")
+    widths = [4.4, 4.13, 1.8, 1.8]
+    table = add_table(slide, len(rows) + 1, widths, 1.5, [0.5] * (len(rows) + 1))
+    for column, label in enumerate(("App", "評論期間", "App Store", "Google Play")):
+        fill_cell(table, 0, column, label, 14, SOFT, edge=str(LINE), align=PP_ALIGN.RIGHT if column > 1 else PP_ALIGN.LEFT)
+    for index, app in enumerate(rows, 1):
+        source = app["source"]
+        fill_cell(table, index, 0, fit(app["name"], widths[0] - 0.2, 16), 16, bold=True, edge=str(LINE))
+        fill_cell(table, index, 1, f"{source['from']} 至 {source.get('to') or ''}", 16, edge=str(LINE))
+        for column, key in ((2, "ios"), (3, "android")):
+            count = number(source.get(key))
+            fill_cell(table, index, column, "未列入" if count is None else f"{count:g} 則", 16, SOFT if count is None else INK,
+                      edge=str(LINE), align=PP_ALIGN.RIGHT)
+    write_list(slide, texts(notes, 5), MARGIN, 1.5 + 0.5 * (len(rows) + 1) + 0.45, WIDTH, 14, 8)
+
+
 def tint(score):
     """分數越高顏色越深，單一色系，黑白列印也讀得出高低。"""
     ratio = max(0, min(score, 100)) / 100
@@ -403,46 +497,20 @@ def add_score_table(prs, layout, apps):
     slide = new_slide(prs, layout, title)
     write(slide, "各功能分數，滿分 100，顏色越深分數越高", MARGIN, 1.5, WIDTH, 0.35, 14, SOFT)
 
-    height = 4.8 / (len(rows) + 1)
-    table = slide.shapes.add_table(len(rows) + 1, len(apps) + 1, Inches(MARGIN), Inches(1.98), Inches(WIDTH), Inches(4.8)).table
-    table._tbl.tblPr.find(qn("a:tableStyleId")).text = "{2D5ABB26-0587-4C30-8999-92F81FD0307C}"  # 無樣式
-    table.columns[0].width = Inches(2.4)
-    for index in range(len(apps)):
-        table.columns[index + 1].width = Inches((WIDTH - 2.4) / len(apps))
-
-    def cell(row, column, text, size, color, fill, bold=False):
-        target = table.cell(row, column)
-        target.fill.solid()
-        target.fill.fore_color.rgb = fill
-        target.vertical_anchor = MSO_ANCHOR.MIDDLE
-        paragraph = target.text_frame.paragraphs[0]
-        paragraph.alignment = PP_ALIGN.CENTER if column else PP_ALIGN.LEFT
-        run = paragraph.add_run()
-        run.text = text
-        style(run, size, color, bold)
-        # 白色細線把格子分開
-        properties = target._tc.get_or_add_tcPr()
-        for position, side in enumerate(("a:lnL", "a:lnR", "a:lnT", "a:lnB")):
-            line = properties.makeelement(qn(side), {"w": "19050"})
-            solid = line.makeelement(qn("a:solidFill"), {})
-            solid.append(solid.makeelement(qn("a:srgbClr"), {"val": "FFFFFF"}))
-            line.append(solid)
-            properties.insert(position, line)
-
-    cell(0, 0, "", 14, INK, WHITE)
-    column_width = (WIDTH - 2.4) / len(apps) - 0.25
+    column_width = (WIDTH - 2.4) / len(apps)
+    table = add_table(slide, len(rows) + 1, [2.4] + [column_width] * len(apps), 1.98, [4.8 / (len(rows) + 1)] * (len(rows) + 1))
+    center = PP_ALIGN.CENTER
+    fill_cell(table, 0, 0, "", 14)
     for column, app in enumerate(apps, 1):
-        cell(0, column, fit(app["name"], column_width, 16), 16, INK, WHITE, True)
+        fill_cell(table, 0, column, fit(app["name"], column_width - 0.25, 16), 16, bold=True, align=center)
     for index, (label, scores) in enumerate(rows, 1):
-        table.rows[index].height = Inches(height)
         highlight = label == weakest[0]
-        cell(index, 0, label, 16, INK, MARKER if highlight else WHITE, highlight)
+        fill_cell(table, index, 0, label, 16, INK, MARKER if highlight else WHITE, highlight)
         for column, score in enumerate(scores, 1):
             if score is None:
-                cell(index, column, NO_DATA, 14, SOFT, PALE)
+                fill_cell(table, index, column, NO_DATA, 14, SOFT, PALE, align=center)
             else:
-                cell(index, column, f"{score:.0f}", 20, WHITE if score >= 60 else INK, tint(score), True)
-    table.rows[0].height = Inches(height)
+                fill_cell(table, index, column, f"{score:.0f}", 20, WHITE if score >= 60 else INK, tint(score), True, center)
 
 
 def add_voice(prs, layout, app):
@@ -452,8 +520,10 @@ def add_voice(prs, layout, app):
     add_icon(slide, app, MARGIN, 0.52, 0.76)
 
     block(slide, MARGIN, 1.6, 3.7, 5.15)
-    for index, (label, value) in enumerate((("App Store", show(app["ios"])), ("Google Play", show(app["android"])),
-                                            ("分析的評論", show(app["count"], " 則")))):
+    # 沒有上架或沒有評分的商店直接略過
+    facts = [(store, show(app[key])) for store, key in (("App Store", "ios"), ("Google Play", "android")) if number(app[key]) is not None]
+    facts.append(("分析的評論", show(app["count"], " 則")))
+    for index, (label, value) in enumerate(facts):
         top = 1.9 + index * 0.95
         write(slide, label, MARGIN + 0.35, top, 3, 0.3, 14, SOFT)
         write(slide, value, MARGIN + 0.35, top + 0.3, 3, 0.45, 24 if value != NO_DATA else 18, INK, True)
@@ -485,19 +555,44 @@ def add_priorities(prs, layout, app, others):
     slide = new_slide(prs, layout, f"{clip(app['name'], 9)}：{title}", MARGIN + 1.0)
     add_icon(slide, app, MARGIN, 0.52, 0.76)
     write(slide, "各功能分數，滿分 100", MARGIN, 1.6, 7, 0.35, 14, SOFT)
-    score_chart(slide, app, others, MARGIN - 0.1, 1.95, 7.2, 4.85)
+    score_chart(slide, app, others, MARGIN - 0.1, 1.95, 6.2, 4.85)
 
     rows = sum(1 if text_width(item) <= 3.65 * 72 / 18 * 0.95 else 2 for item in app["todo"]) or 1
-    block(slide, 8.1, 1.6, 4.63, min(5.15, 1.35 + 0.33 * rows + 0.25 * max(len(app["todo"]), 1)))
-    write(slide, "先處理這幾件事", 8.45, 1.95, 3.95, 0.4, 20, INK, True)
-    write_list(slide, app["todo"], 8.45, 2.65, 3.95, 18, 18, 2, None)
+    items = app["priorities"] or [{"title": title, "step": "", "quote": ""} for title in app["todo"]]
+    left, width = 7.3, 5.43
+    write(slide, "優先改善", left, 1.55, width, 0.4, 20, INK, True)
+    if not items:
+        write(slide, NO_DATA, left, 2.15, width, 0.35, 16, SOFT)
+    top = 2.05
+    for index, item in enumerate(items, 1):
+        write(slide, f"{index}. {item['title']}", left, top, width, 0.32, 18, INK, True)
+        top += 0.36
+        if item["step"]:
+            lines = 1 if text_width(item["step"]) <= width * 72 / 14 * 0.92 else 2
+            write(slide, item["step"], left, top, width, 0.25 * lines, 14, INK, lines=2)
+            top += 0.24 * lines + 0.08
+        if item["quote"]:
+            quote = f"「{fit(item['quote'], width - 0.3, 12, 2)}」"
+            lines = 1 if text_width(quote) <= (width - 0.3) * 72 / 12 * 0.92 else 2
+            box = block(slide, left, top, width, 0.18 * lines + 0.14)
+            frame = box.text_frame
+            frame.word_wrap = True
+            frame.margin_left = frame.margin_right = Inches(0.15)
+            frame.margin_top = frame.margin_bottom = 0
+            frame.vertical_anchor = MSO_ANCHOR.MIDDLE
+            run = frame.paragraphs[0].add_run()
+            frame.paragraphs[0].alignment = PP_ALIGN.LEFT
+            run.text = quote
+            style(run, 12, SOFT)
+            top += 0.18 * lines + 0.14
+        top += 0.2
 
 
 def add_next_steps(prs, layout, apps):
     rows = [app for app in apps if app["todo"]]
     if not rows:
         return
-    slide = new_slide(prs, layout, "每個 App 最該先做的一件事")
+    slide = new_slide(prs, layout, "優先改善項目")
     step = min(1.55, 5.2 / len(rows))
     for index, app in enumerate(rows):
         top = 1.6 + index * step
@@ -532,6 +627,7 @@ def generate_competitive_analysis_ppt(input_file: str, output_file: str):
     layout = set_up(prs)
     title = str(data["title"])
     add_cover(prs, title, str(data["date"]), apps)
+    add_positioning(prs, layout, apps)
     add_overview(prs, layout, apps, data.get("summary"))
     add_score_table(prs, layout, apps)
     for app in apps:
@@ -539,6 +635,7 @@ def generate_competitive_analysis_ppt(input_file: str, output_file: str):
         add_voice(prs, layout, app)
         add_priorities(prs, layout, app, others)
     add_next_steps(prs, layout, apps)
+    add_sources(prs, layout, apps, data.get("sourceNotes"))
     for page, slide in enumerate(prs.slides, 1):
         if page > 1:
             add_footer(slide, title, page)

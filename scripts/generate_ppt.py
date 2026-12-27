@@ -294,13 +294,30 @@ def label_series(series, color, position, size=14):
     labels.font.size, labels.font.bold, labels.font.color.rgb = Pt(size), True, color
 
 
+def hide_label(series, index):
+    label = series.points[index].data_label._get_or_add_dLbl()
+    for child in list(label)[1:]:  # 第一個是 idx，刪除標籤時只能留下它
+        label.remove(child)
+    label.append(label.makeelement(qn("c:delete"), {"val": "1"}))
+
+
 def sentiment_chart(slide, apps, left, top, width, height, names=True):
     """100% 堆疊橫條：正評、中立、負評一起畫，加總一定是 100%。"""
     data = CategoryChartData(number_format='0"%"')
-    data.categories = [clip(app["name"], 9) for app in apps]
-    data.add_series("正評", [app["positive"] for app in apps])
+    # 區塊太窄時數字會被切掉，改寫在 App 名稱下方；只有一個 App 時寫在圖例
+    narrow = 7 if names else 12
+
+    def category(app):
+        hidden = [f"{label} {app[key]:g}%" for label, key in (("正評", "positive"), ("負評", "negative")) if app[key] < narrow]
+        return "\n".join([clip(app["name"], 9), *hidden])
+
+    def legend(label, key):
+        return label if names or apps[0][key] >= narrow else f"{label} {apps[0][key]:g}%"
+
+    data.categories = [category(app) for app in apps]
+    data.add_series(legend("正評", "positive"), [app["positive"] for app in apps])
     data.add_series("中立", [max(0, 100 - app["positive"] - app["negative"]) for app in apps])
-    data.add_series("負評", [app["negative"] for app in apps])
+    data.add_series(legend("負評", "negative"), [app["negative"] for app in apps])
     chart = slide.shapes.add_chart(XL_CHART_TYPE.BAR_STACKED_100, Inches(left), Inches(top), Inches(width), Inches(height), data).chart
     chart.has_title = False
     quiet_axes(chart, 1)
@@ -309,12 +326,15 @@ def sentiment_chart(slide, apps, left, top, width, height, names=True):
     add_legend(chart, XL_LEGEND_POSITION.TOP)
     plot = chart.plots[0]
     plot.gap_width, plot.overlap = 70, 100
-    for series, color in zip(plot.series, (POSITIVE, MUTED, NEGATIVE)):
+    for series, color, key in zip(plot.series, (POSITIVE, MUTED, NEGATIVE), ("positive", None, "negative")):
         series.format.fill.solid()
         series.format.fill.fore_color.rgb = color
         series.format.line.color.rgb = WHITE
         if color != MUTED:  # 中立通常很窄，數字放不下，由圖例說明
             label_series(series, WHITE, XL_LABEL_POSITION.CENTER)
+            for index, app in enumerate(apps):
+                if app[key] < narrow:
+                    hide_label(series, index)
 
 
 def score_chart(slide, app, others, left, top, width, height):

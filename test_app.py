@@ -129,3 +129,18 @@ def test_positioning_priorities_and_sources(tmp_path):
     assert "加上 Email 驗證" in words and "「登不進去」" in words
     # 沒有上架的商店不顯示評分
     assert "Google Play" in words and "App Store" not in words
+
+
+def test_narrow_sentiment_labels_move_out_of_the_bar(tmp_path):
+    def raw(name, positive, negative):
+        return {"name": name, "reviews": {"count": 150, "stats": {"positive": positive, "negative": negative}}}
+
+    output = str(tmp_path / "narrow.pptx")
+    source = tmp_path / "narrow.json"
+    source.write_text(json.dumps({"title": "t", "date": "d", "apps": [raw("Foodpanda", 2, 96), raw("Keeta", 28, 68)]}), encoding="utf-8")
+    generate_competitive_analysis_ppt(str(source), output)
+    charts = [shape.chart for slide in Presentation(output).slides for shape in slide.shapes if shape.has_chart]
+    compare = next(chart for chart in charts if len(list(chart.plots[0].categories)) == 2 and len(chart.plots[0].series) == 3)
+    assert set(compare.plots[0].categories) == {"Keeta", "Foodpanda\n正評 2%"}
+    assert 'c:delete val="1"' in compare.plots[0].series[0]._element.xml
+    assert any(series.name == "正評 2%" for chart in charts for series in chart.plots[0].series)
